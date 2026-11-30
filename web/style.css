@@ -33,6 +33,8 @@
   border-bottom: 1px solid var(--border); padding-block: .5rem; }
 #resources-content { display: grid; gap: .75rem; min-width: 0; }
 #resources-content select { max-width: min(100%, 30rem); }
+#resources-panel { min-width: 0; overflow-wrap: anywhere; }
+#resources-content label { min-width: 0; max-width: 100%; }
 body { margin: 0; }
 a { color: inherit; }
 .bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 1.2rem; flex-wrap: wrap; padding: .65rem max(1.15rem, calc((100vw - 108rem) / 2)); border-bottom: 1px solid var(--border); background: var(--background); }

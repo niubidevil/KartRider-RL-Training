@@ -59,9 +59,11 @@ async function browserPages() {
     await page.waitForFunction(() => !document.querySelector('#kart-select').disabled);
     for (const width of [320, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 900 });
-      for (const route of ['overview', 'training-manual', 'training-fixed', 'training-llm', 'settings', 'live']) {
+      for (const route of ['overview', 'training-manual', 'training-fixed', 'training-llm',
+        'resources-client', 'resources-tracks', 'resources-vehicles', 'settings', 'live']) {
         await page.evaluate(hash => { location.hash = hash; }, route);
         await page.waitForFunction(expected => document.documentElement.dataset.page === expected, route);
+        if (route.startsWith('resources-')) await page.locator('#resources-content form').waitFor();
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2),
           'page overflow: ' + route + ' at ' + width);
       }
