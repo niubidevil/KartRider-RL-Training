@@ -35,7 +35,6 @@ async function loadRace(track, kart, missing = new Set(), onHalt = () => {}) {
   } });
   const library = await Sw.load(sources.sources, undefined, sources.archiveIndexes);
   app.assets.install(library, sources);
-  app.hud.hideStartupLoading?.();
   if (track.custom) {
     const query = new URLSearchParams({ track: track.id, hash: track.contentHash });
     const summary = await (await request('/api/track/custom?' + query)).json();
@@ -101,6 +100,8 @@ async function loadRace(track, kart, missing = new Set(), onHalt = () => {}) {
   await app.presenter.afterNextFrame(() => {});
   if (!app.presenter.currentRaceStage?.ui?.gameplayUi) throw new Error('KartSim 原版计时赛 HUD 未完成加载。');
   if (kart.custom) await mountCustomKart(app, kart);
+  // The embedded viewer skips KartSim's normal startup, which dismisses this overlay.
+  app.hud.finishLoading();
   return app;
 }
 

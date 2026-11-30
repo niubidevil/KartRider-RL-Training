@@ -179,6 +179,14 @@ try {
     if (await page.locator('#scene-playback-status').textContent().then(message => message.startsWith('无法播放'))) {
       assert.fail(await page.locator('#scene-playback-status').textContent());
     }
+    const loading = page.frameLocator('#game-scene').locator('[data-hud=startup-loading]');
+    assert.equal(await loading.getAttribute('aria-hidden'), 'true', 'The original Loading overlay must dismiss when racing starts.');
+    await page.waitForFunction(() => {
+      const game = document.querySelector('#game-scene').contentWindow;
+      const overlay = game.document.querySelector('[data-hud=startup-loading]');
+      return game.getComputedStyle(overlay).opacity === '0' &&
+        !overlay.contains(game.document.elementFromPoint(game.innerWidth / 2, game.innerHeight / 2));
+    }, null, { timeout: 5000 });
     assert.ok(await page.evaluate(() => {
       const physics = document.querySelector('#game-scene').contentWindow.__kartRenderQaApp.session.physics;
       const slot = physics.runtime.animationSlot;
