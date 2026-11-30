@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>卡丁车训练控制台</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="bar">
+    <a href="#overview" class="title"><span class="brand-mark" aria-hidden="true">K</span><span>卡丁车训练控制台</span></a>
+    <nav aria-label="控制台页面">
+      <a href="#overview" data-nav="overview">总览</a>
+      <a href="#training-manual" data-nav="training">训练</a>
+      <a href="#resources-client" data-nav="resources">资源管理</a>
+      <a href="#live" data-nav="live">实机</a>
+      <a href="#settings" data-nav="settings">设置</a>
+    </nav>
+    <div class="service-strip" aria-label="运行状态">
+      <a class="service-card" href="#overview"><strong>本机训练</strong><small class="machine-status" id="worker-state">连接中</small></a>
+      <a class="service-card" href="#training-llm"><strong>LLM 调参</strong><small id="header-tuning-state">暂不可用</small></a>
+      <a class="service-card" href="#track-heading"><strong>网页跑测</strong><small id="header-track-state">载入赛道</small></a>
+    </div>
+  </header>
+  <main class="layout">
+    <section data-page="overview" class="overview" aria-label="赛道与成绩">
+      <div class="overview-track">
+        <img id="track-photo-hero" class="hero-thumb" width="222" height="130" alt="" hidden>
+        <div>
+          <p class="eyebrow" id="selected-course-code">VILLAGE_R01 · 网页仿真</p>
+          <h1 id="selected-course-title">城镇高速公路</h1>
+          <p class="muted" id="selected-race-spec">正义 HT+ / 单人计时 / 2 圈</p>
+        </div>
+      </div>
+      <dl class="headline-metrics">
+        <div><dt>个人记录</dt><dd id="personal-best">—</dd><button id="edit-record" type="button">编辑记录</button><a href="#track-heading">跑图</a></div>
+        <div><dt>AI 与个人记录差距</dt><dd id="personal-gap">—</dd><small id="personal-gap-note">当前赛道</small></div>
+        <div><dt>AI 最快 · 全车型</dt><dd id="track-best">—</dd><small id="track-best-note">网页仿真成绩</small></div>
+      </dl>
+    </section>
+    <aside data-page="overview training-manual training-fixed" class="catalog panel" aria-labelledby="catalog-heading">
+      <h2 id="catalog-heading">赛道目录</h2>
+      <a class="course" href="#track-heading" aria-current="true">
+        <span class="course-media">
+          <img id="track-photo-catalog" width="222" height="130" alt="" hidden>
+          <canvas id="course-preview" width="240" height="124" aria-hidden="true"></canvas>
+        </span>
+        <strong id="catalog-course-title">城镇高速公路</strong>
+        <small id="catalog-course-spec">village_R01 · 2 圈计时赛</small>
+      </a>
+      <details class="course-picker" id="course-picker" open>
+        <summary>更换赛道</summary>
+        <label>搜索赛道<input id="course-search" type="search" placeholder="名称或赛道编号"></label>
+        <label>可用状态<select id="course-filter">
+          <option value="ready">可训练</option><option value="unavailable">待补资源或适配</option><option value="all">全部</option>
+          <option value="personal">我跑过</option><option value="practiced">已训练</option><option value="competitive">竞速</option>
+        </select></label>
+        <small id="course-count" role="status">正在读取资源</small>
+        <ul id="course-options" class="course-options" aria-label="赛道搜索结果"></ul>
+        <div class="course-pages"><button type="button" id="course-prev">上一页</button><button type="button" id="course-next">下一页</button></div>
+      </details>
+      <label>筛选车型<input id="kart-search" type="search" placeholder="名称或编号"></label>
+      <label>训练车型<select id="kart-select" aria-describedby="kart-count" disabled></select></label>
+      <small id="kart-count" role="status">正在读取车型</small>
+      <dl class="spec">
+        <div><dt>环境</dt><dd>网页仿真</dd></div>
+        <div><dt>资源版本</dt><dd>p3553</dd></div>
+        <div><dt>训练车辆</dt><dd id="catalog-current-kart">正义 HT+ · 373</dd></div>
+      </dl>
+      <div class="host-block">
+        <h3>本机训练槽</h3>
+        <strong id="worker-status">—</strong>
+        <small id="host-resources">正在获取资源</small>
+      </div>
+    </aside>
+
+    <div class="content">
+      <nav class="subnav" data-page="training-manual training-fixed training-llm" aria-label="训练方式" hidden>
+        <a href="#training-manual">手动调参</a><a href="#training-fixed">固参自动</a><a href="#training-llm">LLM 调参</a>
+      </nav>
+      <nav class="subnav" data-page="resources-client resources-tracks resources-vehicles" aria-label="资源类型" hidden>
+        <a href="#resources-client">网页游戏端</a><a href="#resources-tracks">地图</a><a href="#resources-vehicles">车型</a>
+      </nav>
+      <section data-page="overview" class="activity-strip" aria-labelledby="activity-heading">
+        <div><h2 id="activity-heading">本赛道训练</h2><p id="activity-message" role="status">正在读取任务。</p></div>
+        <div class="activity-actions"><a href="#training-heading" class="action-link primary">新建任务</a></div>
+      </section>
+
+      <section data-page="overview" class="panel" aria-labelledby="all-best-heading">
+        <h2 id="all-best-heading">全部记录最快完赛</h2>
+        <p id="all-best" role="status">正在读取全部赛道成绩。</p>
+        <ul id="all-best-records"></ul>
+        <h3>当前训练阶段</h3>
+        <p id="current-stage">正在读取任务。</p>
+      </section>
+      <section data-page="overview" class="panel monitor-panel" aria-labelledby="monitor-heading">
+        <div class="section-heading monitor-heading">
+          <div><h2 id="monitor-heading">训练进度</h2><p class="muted">单场成绩 · 近 10 场中位 · 历史最快 · 个人记录</p></div>
+          <div class="actions chart-actions"><button id="toggle-curves" type="button" aria-pressed="true">曲线</button><button id="chart-more" type="button" aria-expanded="false" aria-controls="evaluation-cards" hidden>更多曲线</button><button id="chart-out" type="button" aria-label="缩小曲线">−</button><button id="chart-in" type="button" aria-label="放大曲线">+</button><button id="chart-reset" type="button" aria-label="重置曲线">↺</button></div>
+        </div>
+        <div id="evaluation-cards" class="evaluation-cards"></div>
+        <p id="evaluation-empty" class="muted">暂无完整赛程评估。</p>
+        <div class="monitor-toolbar">
+          <h3>训练任务</h3>
+          <fieldset class="job-filters" aria-label="筛选任务">
+            <button type="button" data-job-filter="all" aria-pressed="true">全部</button>
+            <button type="button" data-job-filter="active" aria-pressed="false">运行中</button>
+            <button type="button" data-job-filter="history" aria-pressed="false">历史</button>
+          </fieldset>
+          <small id="job-count" role="status"></small>
+        </div>
+        <div class="table-wrap task-table-wrap" aria-label="训练任务列表" tabindex="0">
+          <table id="task-overview" hidden>
+            <thead><tr><th scope="col">车型 / 任务</th><th scope="col">起点 / 参数</th><th scope="col">状态 / 封存步数</th><th scope="col">最佳完赛</th><th scope="col">近 10 场中位</th><th scope="col">最近一场</th><th scope="col">操作</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <p id="task-overview-empty" class="muted"></p>
+        </div>
+      </section>
+
+      <section data-page="live" class="panel" aria-labelledby="live-3d-heading" hidden>
+        <h2 id="live-3d-heading">网页实机</h2>
+        <div class="actions">
+          <label>单局记录<select id="race-record"><option value="">选择一局</option></select></label>
+          <button type="button" id="refresh-records">全部记录</button>
+          <label>导入单局 JSON<input type="file" id="record-import" accept=".json,application/json"></label>
+        </div>
+        <div class="actions">
+          <button type="button" id="play-3d" class="primary" disabled>复核按键（2D）</button>
+          <a id="record-export" class="action-link" download hidden>导出这一局</a>
+          <button type="button" id="records-prev" disabled>上一页</button>
+          <button type="button" id="records-next" disabled>下一页</button>
+          <small id="record-count" aria-live="polite"></small>
+        </div>
+        <p id="scene-status" role="status">选择一局以查看记录。</p>
+      </section>
+      <section data-page="live" class="panel" id="race-panel" hidden aria-labelledby="track-heading">
+        <div class="section-heading"><h2 id="track-heading">走线回放与跑测</h2><small>网页仿真计时</small></div>
+        <div class="race-workbench"><div class="race-scene">
+        <canvas id="race-canvas" width="800" height="480" tabindex="0" aria-label="俯视赛道路线和车辆位置"></canvas>
+        </div><div class="race-console">
+        <dl class="metrics">
+          <div><dt>圈数</dt><dd id="lap">—</dd></div>
+          <div><dt>模拟时间</dt><dd id="time">—</dd></div>
+          <div><dt>车速</dt><dd id="speed">—</dd></div>
+          <div><dt>碰撞</dt><dd id="crashes">—</dd></div>
+        </dl>
+        <div class="actions">
+          <button type="button" id="auto" disabled>运行规则基线</button>
+          <button type="button" id="manual" disabled>手动驾驶</button>
+          <button type="button" id="reset" disabled>重开</button>
+        </div>
+        <p id="race-status" role="status">正在载入赛道与车辆物理。</p>
+        <div class="actions"><button type="button" id="reference-replay" disabled>载入参考按键</button><label>导入按键<input id="key-import" type="file" accept=".json,application/json"></label></div>
+        <details id="replay" hidden>
+          <summary>回放与分段</summary>
+          <label>回放时间<input id="scrub" type="range" min="0" value="0" step="1"></label>
+          <p id="replay-input"></p>
+          <div id="key-lights" class="key-lights" aria-label="当前按键"></div>
+          <div class="actions"><button type="button" id="replay-play">播放</button><label>播放倍率<select id="replay-rate"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label></div>
+          <button type="button" id="export-keys">导出按键 JSON</button>
+          <pre class="plain" id="replay-segments" aria-label="各路线段用时"></pre>
+        </details>
+        </div></div>
+      </section>
+      <div data-page="training-manual training-fixed" class="primary-grid" hidden>
+        <section class="panel training-panel" aria-labelledby="training-heading">
+          <div class="section-heading"><h2 id="training-heading">创建训练任务</h2><small>本机 PPO</small></div>
+          <form id="training">
+            <label class="wide" hidden>训练电脑<select name="workerId"><option value="">本机</option></select></label>
+            <label class="wide">来源模型<select name="resume"><option value="">从零训练</option></select><small>选择已有模型可派生新任务，原检查点保留。</small></label>
+            <label class="wide">策略动作<select name="policyMode"><option value="speed">规则转向，模型调速</option><option value="full">模型全控方向、油门、刹车、漂移和喷射</option></select><small>调速时电脑帮忙转弯，AI 先练速度。全控时所有操作都让 AI 自己练。</small></label>
+            <label data-manual-field>训练步数<input name="steps" type="number" min="256" max="1000000" step="256" value="4096" required><small>每步是 AI 看一眼赛道、做一次决定。这是本次练习的总次数。</small></label>
+            <label id="fixed-interval" hidden>每多少步保存一次<input name="checkpointInterval" type="number" min="256" max="1000000" step="256" value="4096" required disabled><small>每做这么多次决定就存一份进度。点击暂停时也会保存。</small></label>
+            <label>学习率<input name="learningRate" type="number" min="0.000001" max="0.01" step="0.000001" value="0.0003" required><small>决定每次学习时改多少。开太大容易把已经学会的动作改坏。</small></label>
+            <label>随机种子<input name="seed" type="number" min="0" max="4294967295" step="1" value="17" required><small>像给抽签排一个顺序。同一个数字适合重做相同实验。</small></label>
+            <label>CPU 核心上限<input name="cores" type="number" min="1" max="8" step="1" value="1" required><small>给训练几份电脑算力。电脑卡顿时可以选 1。</small></label>
+            <label class="wide" data-manual-field>多种子对照<input name="seeds" placeholder="可选，逗号分隔，如 17, 29, 53"><small>最多 8 个种子，同一图车和预算，依次训练并分别留档。</small></label>
+            <label data-manual-field class="wide check"><input name="qualification" type="checkbox">完成后执行 20 场资格评估</label>
+            <div id="training-settings" class="wide"></div>
+            <button class="wide" id="demo-preset" type="button">采用疾影 迅参考预设</button>
+            <button class="wide primary" type="submit" disabled>派发后台训练</button>
+          </form>
+          <p id="form-message" role="status"></p>
+          <ul id="worker-list" aria-label="训练机状态"></ul>
+        </section>
+        <section class="panel job-panel" aria-labelledby="job-heading">
+          <div class="section-heading"><h2 id="job-heading">训练任务与进度</h2><small>封存步数</small></div>
+          <label>查看任务<select id="task-list" disabled><option>暂无任务</option></select></label>
+          <p id="job-status" role="status">正在读取任务。</p>
+          <progress id="progress" max="1" value="0" aria-label="当前训练完成比例"></progress>
+          <dl class="metrics">
+            <div><dt>最近更新吞吐</dt><dd id="step-rate">—</dd></div>
+            <div><dt>本次训练耗时</dt><dd id="session-time">—</dd></div>
+            <div><dt>近期完赛 / 采样</dt><dd id="job-finishes">—</dd></div>
+            <div><dt>近期最快</dt><dd id="job-best">—</dd></div>
+          </dl>
+          <p id="episodes" class="muted"></p>
+          <details id="reward-report" hidden><summary>最近一场奖励明细</summary><dl id="reward-breakdown" class="metrics"></dl></details>
+          <a id="training-log" download hidden>下载任务日志</a>
+          <a id="export-checkpoint-model" download hidden>导出可续训模型</a>
+          <div class="job-actions">
+            <button id="pause" disabled>暂停任务</button>
+            <label>恢复时学习率<input id="resume-rate" type="number" min="0.000001" max="0.01" step="0.000001" disabled><small>控制恢复训练时，每次把开法改多少。固参任务继续用原值。</small></label>
+            <label>追加训练步数<input id="append-steps" type="number" min="0" max="10000000" step="1" value="0" disabled><small>给手动任务多做几次驾驶决定。填 0 就沿用原来步数。</small></label>
+            <button id="continue" disabled>继续原任务</button>
+          </div>
+          <pre id="error" role="alert" hidden></pre>
+          <details><summary>任务参数与生效记录</summary><p id="job-parameters"></p><pre class="plain" id="change-log"></pre></details>
+        </section>
+      </div>
+
+      <section data-page="training-manual training-fixed" class="panel" aria-labelledby="chart-heading" hidden>
+        <div class="section-heading">
+          <div><h2 id="chart-heading">训练用时走势</h2><p id="chart-task" class="muted"></p></div>
+          <div class="chart-legend" aria-label="图例"><span>完赛</span><span>历史最低</span></div>
+        </div>
+        <canvas id="training-chart" width="920" height="190" aria-label="训练用时走势"></canvas>
+      </section>
+
+      <section data-page="overview training-manual training-fixed" class="panel" aria-labelledby="results-heading">
+        <div class="section-heading"><h2 id="results-heading">完整赛程评估</h2><small>成绩来源按任务标注</small></div>
+        <dl class="metrics">
+          <div><dt>稳定冠军</dt><dd id="champion">—</dd><small id="champion-note"></small></div>
+          <div><dt>对比规则基线</dt><dd id="champion-gap">—</dd><small id="champion-baseline"></small></div>
+          <div><dt>冠军最快单场</dt><dd id="champion-fastest">—</dd></div>
+        </dl>
+        <div class="actions">
+          <label>导入可续训模型<input type="file" id="model-import" accept=".zip,application/zip"></label>
+          <p id="model-transfer-status" role="status"></p>
+        </div>
+        <p id="empty" class="muted">首个任务完成后显示基线与候选策略的对照成绩。</p>
+        <div class="table-wrap">
+          <table id="results-table" hidden>
+            <thead><tr><th scope="col">任务</th><th scope="col">步数</th><th scope="col">学习率</th><th scope="col">策略</th><th scope="col">计时来源</th><th scope="col">完赛</th><th scope="col">基线中位用时</th><th scope="col">PPO 中位用时</th><th scope="col">碰撞</th><th scope="col">模型</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section data-page="training-llm" class="panel" aria-labelledby="tuning-heading" hidden>
+        <h2 id="tuning-heading">LLM 调参训练</h2>
+        <p class="notice" role="status">该功能尚未开发完毕</p>
+        <p class="muted">这里展示已有的模型提供方、调参提案和实验记录。</p>
+        <p id="tuning-status" role="status">正在读取保存的状态。</p>
+        <ul id="tuning-providers"></ul>
+        <pre id="proposal" class="plain"></pre>
+        <details><summary>对照实验与交接记录</summary><pre id="tuning-log" class="plain"></pre></details>
+      </section>
+      <section data-page="resources-client resources-tracks resources-vehicles" class="panel" id="resources-panel" hidden>
+        <h2 id="resources-heading">网页游戏端</h2>
+        <div id="resources-content"></div><p id="resources-message" role="status"></p>
+      </section>
+      <div data-page="settings" class="primary-grid tools-grid" hidden>
+        <section class="panel wide">
+          <h2>控制台设置</h2>
+          <label class="theme-choice">外观<select id="theme-mode"><option value="auto">自动</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+        </section>
+        <section class="panel" aria-labelledby="environment-heading">
+          <div class="section-heading"><h2 id="environment-heading">环境检测</h2><button id="doctor">重新检测</button></div>
+          <p class="muted" id="environment-status" role="status">检查本机资源与训练依赖。</p>
+          <ul id="environment-checks"></ul>
+        </section>
+        <section class="panel" aria-labelledby="migration-heading">
+          <h2 id="migration-heading">迁移与检查点</h2>
+          <div class="actions">
+            <button class="primary" id="export">导出迁移包</button>
+            <label>导入预检<input id="import-file" type="file" accept=".zip,application/zip"></label>
+            <button id="preview">校验迁移包</button>
+            <button id="restore" disabled>恢复到独立目录</button>
+          </div>
+          <p class="muted" id="migration-status" role="status">导出项目、训练历史和检查点。目标机按包内清单下载运行时与游戏资源。</p>
+          <a href="/api/download-list" download="downloads.json">下载资源清单</a>
+          <div id="migration-hold" hidden>
+            <p>恢复目录的调度已暂停。确认源机已停派后，可在这里启用调度。</p>
+            <button id="activate-migration" type="button">启用调度</button>
+          </div>
+          <a id="download" hidden>下载迁移包</a>
+        </section>
+      </div>
+      <section data-page="settings" class="panel retained" hidden aria-labelledby="live-heading">
+        <div class="section-heading"><h2 id="live-heading">实机客户端</h2><button type="button" id="detect-live">检测窗口</button></div>
+        <p id="live-status" role="status">实机开发与验收已暂停。本阶段使用网页跑测。</p>
+        <label id="live-choice" hidden>选择游戏窗口<select id="live-window"></select></label>
+        <ul id="live-clients"></ul>
+      </section>
+    </div>
+  </main>
+  <dialog id="record-editor">
+    <form method="dialog">
+      <h2>编辑赛道个人记录</h2>
+      <label>整场用时（秒）<input id="record-seconds" type="number" min="0.001" max="1800" step="0.001" placeholder="例如 92.320"></label>
+      <div class="actions"><button value="save" class="primary">保存</button><button value="clear" formnovalidate>清除</button><button value="cancel" formnovalidate>取消</button></div>
+    </form>
+  </dialog>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>

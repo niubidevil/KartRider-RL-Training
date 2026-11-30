@@ -1,0 +1,259 @@
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import {
+  closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync,
+  renameSync, unlinkSync, writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { defaultSelection, requireSelection, sameSelection, selectionOf } from './race-catalog.mjs';
+import { contract, defaults, validateSettings } from './training-settings.mjs';
+
+export const validRunName = name => typeof name === 'string' && /^[a-z0-9][a-z0-9_-]{0,100}$/i.test(name);
+const validRate = rate => Number.isFinite(rate) && rate >= 0.000001 && rate <= 0.01;
+
+function writeJson(path, data) {
+  const temporary = path + '.' + randomUUID() + '.tmp';
+  writeFileSync(temporary, JSON.stringify(data), { encoding: 'utf8', flag: 'wx' });
+  renameSync(temporary, path);
+}
+
+function processExists(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+function conflict(message) {
+  return Object.assign(new Error(message), { statusCode: 409 });
+}
+
+export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) {
+  mkdirSync(stateDir, { recursive: true });
+  const jobFile = name => join(stateDir, name + '.json');
+  const runDirectory = name => join(runs, name);
+
+  function inspect(job) {
+    const logPath = join(stateDir, job.name + '.log');
+    const log = existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
+    const events = [];
+    const messages = [];
+    for (const line of log.split(/\r?\n/).filter(Boolean)) {
+      try {
+        events.push(JSON.parse(line));
+      } catch {
+        messages.push(line);
+      }
+    }
+    const attempt = events.findLastIndex(event => event.event === 'launch');
+    const latest = events.slice(Math.max(attempt, 0));
+    const last = latest.at(-1);
+    const update = events.findLast(event => ['update', 'paused', 'evaluating', 'complete'].includes(event.event));
+    const metrics = latest.findLast(event => event.event === 'update');
+    const start = events.findLast(event => event.event === 'start');
+    const paused = last?.event === 'paused';
+    const evaluating = last?.event === 'evaluating';
+    const complete = last?.event === 'complete';
+    const running = processExists(job.pid);
+    const phase = job.queued ? 'queued' : complete ? 'complete' : paused ? (running ? 'pausing' : 'paused') : !running ? 'failed'
+      : evaluating ? 'evaluating' : existsSync(join(runDirectory(job.name), 'pause.request')) ? 'pausing' : 'running';
+    const changes = [];
+    for (const event of events) {
+      if (event.event === 'launch') {
+        changes.push({ time: event.time, continued: event.continued, learningRate: event.learningRate });
+      } else if (event.event === 'start' && changes.length) {
+        changes.at(-1).step = event.steps;
+      }
+    }
+    return {
+      ...job, ...selectionOf(job),
+      progress: Math.min(job.fixedInterval ? Infinity : job.steps,
+        Math.max(0, (update?.steps ?? start?.steps ?? 0) - (start?.startSteps ?? 0))),
+      sealedSteps: events.findLast(event => event.event === 'paused' ||
+        (event.event === 'update' && event.sealed !== false))?.steps ?? 0,
+      status: phase, recoverable: existsSync(join(runDirectory(job.name), 'checkpoint.zip')),
+      stepsPerSecond: metrics?.stepsPerSecond, sessionSeconds: metrics?.sessionSeconds,
+      episodes: events.filter(event => event.event === 'episode').slice(-120),
+      bestEpisode: events.filter(event => event.event === 'episode' && event.outcome === 'finished')
+        .reduce((best, race) => !best || race.timeMs < best.timeMs ? race : best, null),
+      periodic: events.filter(event => event.event === 'periodic').slice(-120),
+      demonstration: events.findLast(event => event.event === 'demonstration'),
+      stopReason: complete ? last.reason : undefined,
+      updates: events.filter(event => event.event === 'update').slice(-120),
+      changes,
+      error: phase === 'failed' ? messages.slice(-24).join('\n') || '训练进程提前结束。' : '',
+    };
+  }
+
+  function list() {
+    return readdirSync(stateDir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith('.json') && validRunName(entry.name.slice(0, -5)))
+      .map(entry => inspect(JSON.parse(readFileSync(join(stateDir, entry.name), 'utf8'))))
+      .sort((a, b) => b.name.localeCompare(a.name));
+  }
+
+  function idle() {
+    if (list().some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
+      throw conflict('本机训练槽正在使用。');
+    }
+  }
+
+  function launch(job, continued) {
+    const directory = runDirectory(job.name);
+    const args = ['-u', join(root, 'training', 'train.py'), '--output', directory, '--cores', String(job.cores)];
+    args.push('--learning-rate', String(job.learningRate));
+    if (job.fixedInterval) args.push('--checkpoint-interval', String(job.fixedInterval));
+    if (continued) {
+      args.push('--continue-session', '--total-training-steps', String(job.steps));
+      const oldPause = join(directory, 'pause.request');
+      if (existsSync(oldPause)) unlinkSync(oldPause);
+    } else {
+      args.push('--steps', String(job.steps), '--seed', String(job.seed), '--policy-mode', job.policyMode ?? 'speed');
+      args.push('--track', job.track, '--kart', String(job.kart));
+      if (job.settings) args.push('--settings', JSON.stringify(job.settings));
+      if (job.resume) args.push('--resume', join(runDirectory(job.resume), 'policy.zip'));
+      if (job.qualification) args.push('--qualification');
+    }
+    const logPath = join(stateDir, job.name + '.log');
+    const handle = openSync(logPath, 'a');
+    try {
+      writeFileSync(handle, JSON.stringify({
+        event: 'launch', time: new Date().toISOString(), continued, learningRate: job.learningRate,
+      }) + '\n');
+      const child = spawn(python, args, { cwd: root, windowsHide: true, detached: true, stdio: ['ignore', handle, handle] });
+      child.on('error', error => writeFileSync(logPath, String(error) + '\n', { flag: 'a' }));
+      child.unref();
+      writeJson(jobFile(job.name), { ...job, queued: false, pid: child.pid ?? null });
+    } finally {
+      closeSync(handle);
+    }
+    return { name: job.name };
+  }
+
+  return {
+    list,
+    registerImport(name, metadata) {
+      if (!validRunName(name) || existsSync(jobFile(name))) throw conflict('模型任务编号已存在。');
+      const c = metadata.config;
+      const selection = requireSelection(c);
+      const settings = validateSettings(c.settings);
+      const job = { name, ...selection, steps: c.targetSteps - c.startSteps, learningRate: c.learningRate,
+        seed: c.seed, policyMode: c.policyMode, settings, fixedInterval: c.fixedInterval ?? 0, cores: 1, imported: true };
+      const log = [
+        { event: 'start', steps: metadata.steps, startSteps: c.startSteps, targetSteps: c.targetSteps },
+        { event: 'paused', steps: metadata.steps },
+      ].map(row => JSON.stringify(row) + '\n').join('');
+      const logPath = join(stateDir, name + '.log');
+      writeFileSync(logPath, log, { flag: 'wx' });
+      try {
+        writeJson(jobFile(name), job);
+      } catch (error) {
+        unlinkSync(logPath);
+        throw error;
+      }
+      return { name, ...selection, steps: metadata.steps, fixedInterval: job.fixedInterval };
+    },
+    advance() {
+      const all = list();
+      if (all.some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) return;
+      const queued = all.filter(job => job.queued).sort((a, b) => a.groupOrder - b.groupOrder)[0];
+      if (queued && !all.some(job => job.group === queued.group && job.status === 'paused')) {
+        launch(JSON.parse(readFileSync(jobFile(queued.name), 'utf8')), false);
+      }
+    },
+    log(name) {
+      if (!validRunName(name) || !existsSync(jobFile(name))) return null;
+      const path = join(stateDir, name + '.log');
+      return existsSync(path) ? path : null;
+    },
+    start(values, requestedName) {
+      const { steps, seed, learningRate, resume = '', cores = 1, qualification = false, policyMode = 'speed', fixedInterval = 0 } = values;
+      const settings = validateSettings(values.settings);
+      const seeds = values.seeds?.length ? values.seeds : [seed];
+      if (!Array.isArray(seeds) || !seeds.length || seeds.length > 8 || new Set(seeds).size !== seeds.length ||
+          !seeds.every(value => Number.isInteger(value) && value >= 0 && value < 2 ** 32)) throw new TypeError('请输入 1 至 8 个不同的随机种子。');
+      if (!Number.isInteger(fixedInterval) || fixedInterval < 0 || fixedInterval > 1_000_000 ||
+          fixedInterval % settings.nSteps || (fixedInterval && seeds.length > 1)) {
+        throw new TypeError('固参训练只使用一个种子，保存间隔须为采样步数的整数倍。');
+      }
+      if (!Number.isInteger(steps) || steps < settings.nSteps || steps > 1_000_000 || steps % settings.nSteps ||
+          steps * seeds.length > settings.groupStepBudget ||
+          !Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32 || !validRate(learningRate) ||
+          !Number.isInteger(cores) || cores < 1 || cores > 8 || typeof qualification !== 'boolean' ||
+          !['speed', 'full'].includes(policyMode) ||
+          (resume !== '' && (!validRunName(resume) || !existsSync(join(runDirectory(resume), 'policy.zip'))))) {
+        throw new TypeError('检查步数、随机种子、学习率、核心数及来源模型。');
+      }
+      if (requestedName !== undefined && !validRunName(requestedName)) throw new TypeError('无效任务编号。');
+      if (requestedName && existsSync(jobFile(requestedName))) return { name: requestedName };
+      const selection = requireSelection(values);
+      if (settings.demoEpochs && (policyMode !== 'full' || resume || selection.track !== 'village_R01' ||
+          selection.kart !== 1587 || contract(settings, 'full') !== '9/1/true/true/true')) {
+        throw new TypeError('按键模仿仅用于城镇高速公路 / 疾影 迅，从零开始、引擎 9、全控 1 帧并开启瞬时加速。');
+      }
+      if (qualification && policyMode === 'speed' && settings.trainingCruises.some(speed =>
+        Number.isInteger(speed) && speed >= 137 && speed <= 160 && !defaults.trainingCruises.includes(speed))) {
+        throw new TypeError('训练巡航速度与 20 场资格评估的留出条件重叠。');
+      }
+      if (resume) {
+        const manifest = join(runDirectory(resume), 'policy.json');
+        const parent = existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : defaultSelection;
+        if (!sameSelection(selection, parent) || (parent.format && (parent.format === 'ppkdc-full-v1') !== (policyMode === 'full')) ||
+            contract(parent.settings ?? defaults, policyMode) !== contract(settings, policyMode)) {
+          throw new TypeError('来源模型必须与训练的赛道、车型和控制模式一致。');
+        }
+      }
+      idle();
+      if (list().some(job => job.queued)) throw conflict('已有多种子任务待执行。');
+      const name = requestedName ?? new Date().toISOString().replace(/[-:.TZ]/g, '') + '-' + randomUUID().slice(0, 8);
+      const job = { name, ...selection, steps, seed: seeds[0], learningRate, resume, cores, qualification, policyMode, settings, fixedInterval };
+      if (seeds.length > 1) {
+        job.group = name;
+        const staged = [];
+        try {
+          for (const [index, groupSeed] of seeds.entries()) {
+            const next = { ...job, name: index ? name + '-s' + (index + 1) : name,
+              seed: groupSeed, queued: true, groupOrder: index + 1 };
+            const file = jobFile(next.name);
+            writeJson(file, next);
+            staged.push(file);
+          }
+        } catch (error) {
+          for (const file of staged) unlinkSync(file);
+          throw error;
+        }
+      }
+      return { ...launch(job, false), queued: seeds.length - 1 };
+    },
+    update(name, action, values) {
+      if (!validRunName(name) || !existsSync(jobFile(name))) throw Object.assign(new Error('任务不存在。'), { statusCode: 404 });
+      const job = JSON.parse(readFileSync(jobFile(name), 'utf8'));
+      const current = inspect(job);
+      if (action === 'pause') {
+        if (current.status === 'pausing') return { name, accepted: true };
+        if (current.status !== 'running' || !existsSync(runDirectory(name))) throw conflict('当前还不能暂停。');
+        writeFileSync(join(runDirectory(name), 'pause.request'), '');
+        return { name, accepted: true };
+      }
+      if (!['paused', 'failed'].includes(current.status) || !current.recoverable || processExists(job.pid)) {
+        throw conflict('该任务尚未封存检查点，或已经结束。');
+      }
+      idle();
+      const learningRate = values.learningRate ?? job.learningRate;
+      if (!validRate(learningRate)) throw new TypeError('学习率超出支持范围。');
+      const extra = values.appendSteps ?? 0;
+      if (job.fixedInterval && (extra || learningRate !== job.learningRate)) {
+        throw new TypeError('固参任务使用原学习率和保存间隔，请直接恢复。');
+      }
+      const groupSteps = job.group ? list().filter(other => other.group === job.group).reduce((sum, other) => sum + other.steps, 0) : job.steps;
+      if (!Number.isInteger(extra) || extra < 0 || extra % (job.settings?.nSteps ?? 256) ||
+          groupSteps + extra > (job.settings?.groupStepBudget ?? defaults.groupStepBudget)) {
+        throw new TypeError('追加步数须与采样步数对齐，且不能超过总预算。');
+      }
+      return launch({ ...job, steps: job.steps + extra, learningRate }, true);
+    },
+  };
+}

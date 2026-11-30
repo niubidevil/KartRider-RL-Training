@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "platform": "windows-x64",
+  "node": {
+    "version": "v24.22.3",
+    "url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip",
+    "sha256": "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f",
+    "target": ".runtime/node"
+  },
+  "python": {
+    "version": "3.12.10",
+    "url": "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe",
+    "sha256": "67b5635e80ea51072b87941312d00ec8927c4db9ba18938f7ad2d27b328b95fb",
+    "target": ".runtime/python-base",
+    "venv": ".runtime/python"
+  },
+  "kartsim": {
+    "commit": "b506105df7f7891520296afed2d97b8eb62cf06d",
+    "url": "https://codeload.github.com/kbl13350/KartSim/zip/b506105df7f7891520296afed2d97b8eb62cf06d",
+    "sha256": "03fb5766213a3156a2e49997b11a2388d82d565565f3e9f6c8eade2957106ab8",
+    "referenceSha256": "4d4c2f074c3a2c2031cc572eaa7b8222168e96d7cf3feacd9c263c4db2412e4f",
+    "target": ".runtime/KartSim-main"
+  },
+  "launcherReference": {
+    "commit": "dd33ee3277f55cdc683d60c7eb73e19c5c4f9b81",
+    "url": "https://codeload.github.com/yanygm/Launcher_V2/zip/dd33ee3277f55cdc683d60c7eb73e19c5c4f9b81",
+    "sha256": "8b3ef150977c62a75f98f02ab08c6344570cb60a6c2dd2e679a654b72e859053",
+    "target": "参考资料/Launcher_V2-main.zip"
+  },
+  "p3553": {
+    "urlBase": "https://media.githubusercontent.com/media/kbl13350/KartSim/b506105df7f7891520296afed2d97b8eb62cf06d/mirror/p3553/",
+    "manifest": "__p3553/resources",
+    "manifestSha256": "6db458ab24c29a716a693c65392734ab1e073bf8478f5bbdb83a27f1f04c2bb3",
+    "manifestRevision": "51cf8d8bfa3d5898d368c4cb693c671e57b3ae86388e4070e67cce2ada693aa2",
+    "index": "__p3553/archive-index",
+    "indexSha256": "d5e281165485bd1e41e038ce381daaa08cac4b536f8fb049e2341b151ec0c739",
+    "defaultFile": "track_village_R01.rho",
+    "files": 1930,
+    "bytes": 4714938629
+  },
+  "npm": [
+    {
+      "project": ".runtime/KartSim-main/client",
+      "lockSha256": "978ce5b3f93007753e3f7bed6227a009e940952979630802019d4a40ea78ea9a",
+      "probe": "node_modules/tsx/dist/loader.mjs"
+    },
+    {
+      "project": "web-sim",
+      "lockSha256": "6edc05e81ff98c3e626d5bfd72a16b338c1e8cf85d3aa400dc2be2ebf9877027",
+      "probe": "node_modules/onnxruntime-web/package.json"
+    }
+  ],
+  "pip": {
+    "cpuIndex": "https://download.pytorch.org/whl/cpu",
+    "cpuPackage": "torch==2.15.0+cpu",
+    "index": "https://pypi.org/simple",
+    "packages": [
+      "cloudpickle==3.1.3", "Farama-Notifications==0.0.6", "filelock==4.2.4",
+      "fsspec==2026.9.0", "gymnasium==1.4.0", "Jinja2==3.1.6",
+      "MarkupSafe==3.0.3", "ml_dtypes==0.7.0", "mpmath==1.3.0",
+      "networkx==3.7", "numpy==2.5.5", "onnx==1.23.2", "protobuf==7.36.2",
+      "setuptools==78.1.0", "stable-baselines3==2.9.2", "sympy==1.14.0", "typing_extensions==4.16.0"
+    ]
+  }
+}

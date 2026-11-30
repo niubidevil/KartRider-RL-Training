@@ -1,0 +1,446 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { access, mkdir, mkdtemp, readFile, readdir, rename, rmdir, rm, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { availableParallelism, freemem, totalmem } from 'node:os';
+import { pipeline } from 'node:stream/promises';
+import { Transform } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { inflateSync } from 'node:zlib';
+import { createServer } from '../.runtime/KartSim-main/client/node_modules/vite/dist/node/index.js';
+import { trainingJobs, validRunName } from './jobs.mjs';
+import { championsByProtocol, rankedChampion, slowerSections, summarizeRaces } from './qualification.mjs';
+import { inspectEnvironment } from './doctor.mjs';
+import { createTuner } from './tuning.mjs';
+import { trainingFleet } from './fleet.mjs';
+import { defaultSelection, raceCatalog, requireTrack, sameSelection, selectionOf, trackById } from './race-catalog.mjs';
+import downloads from '../tools/downloads.json' with { type: 'json' };
+import { tsImport } from '../.runtime/KartSim-main/client/node_modules/tsx/dist/esm/api/index.mjs';
+import { prepareTrackRuntime } from './prepare-track-runtime.mjs';
+
+await prepareTrackRuntime();
+const { archiveReader } = await tsImport('./archive-files.mjs', import.meta.url);
+const { raceRecords } = await tsImport('./race-records.mjs', import.meta.url);
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const mirror = join(root, '.runtime', 'KartSim-main', 'mirror');
+const runs = process.env.PPKDC_RUNS_DIR ?? join(root, 'runs');
+const python = process.env.PPKDC_PYTHON ?? join(root, '.runtime', 'python', 'Scripts', 'python.exe');
+const port = Number(process.env.PPKDC_PORT ?? '8790');
+const archive = 'track_village_R01.rho';
+const runtimeDist = join(root, 'web-sim', 'node_modules', 'onnxruntime-web', 'dist');
+const archiveIndex = JSON.parse(inflateSync(await readFile(join(mirror, '__p3553', 'archive-index'))));
+const trackIndex = archiveIndex.rho.find(entry => entry.name === archive);
+const trackFile = join(mirror, 'p3553', archive);
+const referenceKeys = join(root, '参考资料', '城镇高速-疾影迅-双圈-1分32秒320-按键.json');
+const stateDir = process.env.PPKDC_STATE_DIR ?? join(root, '.runtime', 'jobs');
+const personalFile = join(stateDir, 'preferences', 'personal-times.json');
+const jobs = trainingJobs(root, python, stateDir, runs);
+const records = raceRecords(runs, join(runs, '_imported-records'), referenceKeys);
+const migrationHold = join(root, '.runtime', 'migration-hold');
+let exporting = false;
+const held = () => existsSync(migrationHold);
+const fleet = trainingFleet(root, {
+  token: process.env.PPKDC_ENABLE_LAN_WORKERS === '1' ? process.env.PPKDC_WORKER_TOKEN : undefined,
+  bind: process.env.PPKDC_WORKER_BIND ?? '127.0.0.1',
+  port: Number(process.env.PPKDC_WORKER_PORT ?? '8794'),
+  canClaim: () => !exporting && !held(),
+});
+const remoteJobs = () => fleet.configured ? fleet.list() : [];
+const tuner = createTuner(process.env.PPKDC_TUNING_DIR ?? join(root, '.runtime', 'tuning'), jobs);
+const migrations = join(root, '.runtime', 'migrations');
+const execute = promisify(execFile);
+const evaluationCache = new Map();
+const personal = JSON.parse(await readFile(personalFile, 'utf8').catch(error => {
+  if (error.code === 'ENOENT') return '{}';
+  throw error;
+}));
+let writingPersonal = Promise.resolve();
+
+function savePersonal(track, ms) {
+  const change = writingPersonal.then(async () => {
+    if (exporting) throw Object.assign(new Error('正在建立迁移快照。'), { statusCode: 409 });
+    const updated = { ...personal };
+    if (ms === null) delete updated[track];
+    else updated[track] = ms;
+    await mkdir(join(stateDir, 'preferences'), { recursive: true });
+    const temporary = personalFile + '.tmp';
+    await writeFile(temporary, JSON.stringify(updated), 'utf8');
+    await rename(temporary, personalFile);
+    if (ms === null) delete personal[track];
+    else personal[track] = ms;
+    return updated;
+  });
+  writingPersonal = change.catch(() => {});
+  return change;
+}
+
+function reply(response, status, body) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  response.end(JSON.stringify(body));
+}
+
+async function sendFile(response, path, contentType) {
+  const { size } = await stat(path);
+  response.writeHead(200, { 'Content-Type': contentType, 'Content-Length': size });
+  const stream = createReadStream(path);
+  stream.on('error', error => response.destroy(error));
+  stream.pipe(response);
+}
+
+async function readJson(request, limit = 4096) {
+  if (request.headers['content-type'] !== 'application/json') throw new TypeError('请求必须使用 JSON。');
+  const chunks = [];
+  let size = 0;
+  for await (const part of request) {
+    size += part.length;
+    if (size > limit) throw Object.assign(new Error('文件或训练参数超出大小限制。'), { statusCode: 413 });
+    chunks.push(part);
+  }
+  return JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+}
+
+async function migrate(...args) {
+  try {
+    const { stdout } = await execute(python, [join(root, 'tools', 'migrate.py'), ...args], {
+      windowsHide: true, timeout: 180_000, maxBuffer: 64 * 1024,
+    });
+    return JSON.parse(stdout);
+  } catch (error) {
+    const message = error.stderr?.trim().split('\n').at(-1);
+    throw new Error(message ?? error.message);
+  }
+}
+
+async function modelTool(...args) {
+  try {
+    const { stdout } = await execute(python, [join(root, 'training', 'model_transfer.py'), ...args], {
+      windowsHide: true, timeout: 90_000, maxBuffer: 64 * 1024,
+    });
+    return stdout.trim() ? JSON.parse(stdout) : undefined;
+  } catch (error) {
+    const detail = error.stderr?.trim().split(/\r?\n/).at(-1) ?? error.message;
+    throw Object.assign(new Error('无法处理模型包 · ' + detail), { statusCode: 422 });
+  }
+}
+
+async function exportModel(name) {
+  const checkpoint = join(runs, name, 'checkpoint.zip');
+  await access(checkpoint);
+  const directory = await mkdtemp(join(root, '.runtime', 'model-export-'));
+  const file = join(directory, 'model.zip');
+  try {
+    await modelTool('export', checkpoint, file);
+    return await readFile(file);
+  } finally {
+    await rm(file, { force: true });
+    await rmdir(directory);
+  }
+}
+
+async function receiveModel(request) {
+  if (request.headers['content-type'] !== 'application/zip') throw new TypeError('请选择可续训的 ZIP 模型包。');
+  const maxBytes = 48 * 1024 ** 2;
+  const length = Number(request.headers['content-length']);
+  if (!Number.isSafeInteger(length) || length < 1 || length > maxBytes) throw new TypeError('模型包大小无效。');
+  await mkdir(runs, { recursive: true });
+  const scratch = await mkdtemp(join(runs, '_model-import-'));
+  const input = join(scratch, 'checkpoint.zip');
+  let current = scratch;
+  let registered = false;
+  try {
+    let bytes = 0;
+    await pipeline(request, new Transform({
+      transform(chunk, _, callback) {
+        bytes += chunk.length;
+        callback(bytes > length ? new Error('模型包长度超出声明。') : null, chunk);
+      },
+    }), createWriteStream(input, { flags: 'wx' }));
+    if (bytes !== length) throw new TypeError('模型包尚未传输完整。');
+    const metadata = await modelTool('inspect', input);
+    if (exporting) throw Object.assign(new Error('正在建立迁移快照。'), { statusCode: 409 });
+    const name = 'model-' + randomUUID();
+    await rename(scratch, join(runs, name));
+    current = join(runs, name);
+    const result = jobs.registerImport(name, metadata);
+    registered = true;
+    return result;
+  } finally {
+    if (!registered) {
+      await rm(join(current, 'checkpoint.zip'), { force: true });
+      await rmdir(current);
+    }
+  }
+}
+
+async function receivePackage(request, restore) {
+  const length = Number(request.headers['content-length']);
+  const max = 8 * 1024 ** 3;
+  if (!Number.isSafeInteger(length) || length < 1 || length > max) throw new TypeError('迁移包大小无效。');
+  await mkdir(migrations, { recursive: true });
+  const scratch = await mkdtemp(join(migrations, 'verify-'));
+  const path = join(scratch, 'incoming.zip');
+  let received = 0;
+  try {
+    await pipeline(request, new Transform({
+      transform(chunk, _, callback) {
+        received += chunk.length;
+        callback(received > length ? new Error('迁移包长度超出声明。') : null, chunk);
+      },
+    }), createWriteStream(path, { flags: 'wx' }));
+    if (received !== length) throw new Error('迁移包未完整上传。');
+    return restore ? await migrate('restore', path, join(root, '.runtime', 'restored', 'ppkdc-' + Date.now()))
+      : await migrate('verify', path);
+  } finally {
+    await rm(path, { force: true });
+    await rmdir(scratch);
+  }
+}
+
+async function listRuns() {
+  const entries = await readdir(runs, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const saved = await Promise.all(entries.filter(entry => entry.isDirectory()).map(async ({ name }) => {
+    try {
+      const file = join(runs, name, 'evaluation.json');
+      const [record, hasPolicy, hasKeys] = await Promise.all([
+        stat(file), access(join(runs, name, 'policy.json')).then(() => true, () => false),
+        access(join(runs, name, 'keys.json')).then(() => true, () => false),
+      ]);
+      const signature = record.mtimeMs + ':' + record.size + ':' + hasPolicy + ':' + hasKeys;
+      const cached = evaluationCache.get(name);
+      if (cached?.signature === signature) return cached.summary;
+      const report = JSON.parse(await readFile(file, 'utf8'));
+      const stripTrace = ({ trajectory, segments, ...result }) => result;
+      const summary = {
+        name, steps: report.steps, config: report.config, hasPolicy, hasKeys, protocol: report.protocol,
+        baselineSummary: summarizeRaces(report.baseline), candidateSummary: summarizeRaces(report.candidate),
+        slowerSections: slowerSections(report.baseline, report.candidate),
+        baseline: report.baseline.map(stripTrace), candidate: report.candidate.map(stripTrace),
+      };
+      evaluationCache.set(name, { signature, summary });
+      return summary;
+    } catch (error) {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    }
+  }));
+  const present = new Set(saved.filter(Boolean).map(run => run.name));
+  for (const name of evaluationCache.keys()) {
+    if (!present.has(name)) evaluationCache.delete(name);
+  }
+  return saved.filter(Boolean).sort((left, right) => right.name.localeCompare(left.name));
+}
+
+const app = await createServer({
+  root,
+  configFile: false,
+  cacheDir: join(root, '.runtime', 'vite'),
+  server: {
+    host: '127.0.0.1',
+    port,
+    strictPort: true,
+    cors: false,
+    watch: { ignored: ['**/.runtime/**', '**/runs/**'] },
+    fs: { deny: ['.env*', '*.{crt,pem}', '**/.git/**', '**/参考资料/**', '**/runs/**'] },
+  },
+  plugins: [{
+    name: 'ppkdc-local-training',
+    configureServer(server) {
+      server.middlewares.use(async (request, response, next) => {
+        const url = new URL(request.url, 'http://127.0.0.1');
+        const path = url.pathname;
+        if (!path.startsWith('/api/')) return next();
+        try {
+          if (request.method === 'GET' && path === '/api/download-list') {
+            return await sendFile(response, join(root, 'tools', 'downloads.json'), 'application/json');
+          }
+          if (request.method === 'GET' && path === '/api/catalog') return reply(response, 200, raceCatalog());
+          if (request.method === 'GET' && path === '/api/records') {
+            const page = Number(url.searchParams.get('offset') ?? 0);
+            if (!Number.isSafeInteger(page) || page < 0) throw new TypeError('记录分页无效。');
+            return reply(response, 200, await records.list(url.searchParams.get('run'), page));
+          }
+          if (request.method === 'GET' && path.startsWith('/api/records/')) {
+            const id = path.slice('/api/records/'.length);
+            const record = await records.record(id);
+            if (!record) return reply(response, 404, { error: '找不到该局记录。' });
+            return reply(response, 200, record);
+          }
+          if (request.method === 'GET' && path.startsWith('/api/models/')) {
+            const name = path.slice('/api/models/'.length);
+            if (!validRunName(name)) throw new TypeError('模型任务编号无效。');
+            const model = await exportModel(name);
+            response.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': model.length,
+              'Content-Disposition': 'attachment; filename=' + name + '-model.zip' });
+            return response.end(model);
+          }
+          if (request.method === 'GET' && path === '/api/personal-records') return reply(response, 200, personal);
+          if (request.method === 'GET' && path === '/api/reference/keys') return await sendFile(response, referenceKeys, 'application/json');
+          if (request.method === 'GET' && ['/api/track/model', '/api/track/photo'].includes(path)) {
+            const track = requireTrack(url.searchParams.get('track') ?? defaultSelection.track);
+            const photo = path.endsWith('/photo');
+            const file = photo ? track.thumb : track.path;
+            if (!file) return reply(response, 404, { error: '该赛道没有缩略图。' });
+            const reader = await archiveReader(track.archive);
+            const data = await reader.read(file);
+            response.writeHead(200, {
+              'Content-Type': photo ? 'image/png' : 'application/octet-stream', 'Content-Length': data.length,
+              'Cache-Control': 'no-cache',
+            });
+            return response.end(data);
+          }
+          if (request.method === 'GET' && path === '/api/track/index') return reply(response, 200, trackIndex);
+          if (request.method === 'GET' && path === '/api/track/container') {
+            return await sendFile(response, trackFile, 'application/octet-stream');
+          }
+          const policy = /^\/api\/runs\/([a-z0-9][a-z0-9_-]{0,100})\/((?:policy|evaluation)\.(?:onnx|json|zip)|keys\.json)$/i.exec(path);
+          if (request.method === 'GET' && policy) {
+            return await sendFile(response, join(runs, policy[1], policy[2]),
+              policy[2].endsWith('.json') ? 'application/json' : policy[2].endsWith('.zip') ? 'application/zip' : 'application/octet-stream');
+          }
+          const jobLog = /^\/api\/training\/([a-z0-9][a-z0-9_-]{0,100})\/log$/i.exec(path);
+          if (request.method === 'GET' && jobLog) {
+            const file = jobs.log(jobLog[1]);
+            if (!file) return reply(response, 404, { error: '该任务暂无本机日志。' });
+            return await sendFile(response, file, 'text/plain; charset=utf-8');
+          }
+          const wasm = /^\/api\/ort\/(ort-wasm-simd-threaded\.(mjs|wasm))$/.exec(path);
+          if (request.method === 'GET' && wasm) {
+            return await sendFile(response, join(runtimeDist, wasm[1]),
+              wasm[2] === 'mjs' ? 'text/javascript' : 'application/wasm');
+          }
+          if (request.method === 'GET' && path === '/api/status') {
+            const selected = selectionOf({
+              track: url.searchParams.get('track') ?? undefined,
+              kart: url.searchParams.has('kart') ? Number(url.searchParams.get('kart')) : undefined,
+            });
+            const allRuns = await listRuns();
+            const allJobs = [...jobs.list(), ...remoteJobs()].sort((a, b) => b.name.localeCompare(a.name));
+            const saved = allRuns.filter(run => sameSelection(run.config, selected));
+            const trackStats = {};
+            for (const run of allRuns) {
+              const { track, kart } = selectionOf(run.config);
+              const best = trackStats[track] ??= { laps: trackById(track)?.laps, gameRevision: downloads.kartsim.commit };
+              const time = run.candidateSummary.fastestMs;
+              if (time !== null && (best.time === undefined || time < best.time)) Object.assign(best, { time, kart, run: run.name });
+            }
+            for (const job of allJobs) {
+              const { track, kart } = selectionOf(job);
+              const record = trackStats[track] ??= { laps: trackById(track)?.laps, gameRevision: downloads.kartsim.commit };
+              record.active ||= ['running', 'pausing', 'evaluating'].includes(job.status);
+              const time = job.bestEpisode?.timeMs;
+              if (Number.isFinite(time) && (record.time === undefined || time < record.time)) {
+                Object.assign(record, { time, kart, run: job.name });
+              }
+            }
+            return reply(response, 200, {
+              jobs: allJobs, trackStats,
+              runs: saved, champion: rankedChampion(saved), champions: championsByProtocol(saved),
+              workers: fleet.configured ? fleet.workers() : [], remoteEnabled: fleet.configured,
+              migrationHeld: held(),
+              host: { cpus: availableParallelism(), freeBytes: freemem(), memoryBytes: totalmem() },
+            });
+          }
+          if (request.method === 'GET' && path === '/api/environment') {
+            const environment = await inspectEnvironment(root, python, port);
+            environment.checks.push({ name: 'LLM 调参', ready: null, detail: '该功能尚未开发完毕。' });
+            return reply(response, 200, environment);
+          }
+          if (request.method === 'GET' && path === '/api/tuning') return reply(response, 200, tuner.status());
+          if (request.method === 'GET' && path === '/api/live/client') {
+            try {
+              const { stdout } = await execute(python, [join(root, 'tools', 'find-kart-window.py')], {
+                windowsHide: true, timeout: 5000, maxBuffer: 64 * 1024,
+              });
+              return reply(response, 200, JSON.parse(stdout));
+            } catch {
+              return reply(response, 503, { error: '无法检测 Windows 游戏窗口。请从环境页检查 Python，确认控制台和游戏在同一用户会话。' });
+            }
+          }
+          const download = /^\/api\/migration\/download\/(ppkdc-\d+\.zip)$/.exec(path);
+          if (request.method === 'GET' && download) {
+            response.setHeader('Content-Disposition', 'attachment; filename=' + download[1]);
+            return await sendFile(response, join(migrations, download[1]), 'application/zip');
+          }
+          const training = /^\/api\/training\/([a-z0-9][a-z0-9_-]{0,100})\/(pause|resume)$/i.exec(path);
+          if (request.method === 'POST') {
+            const origin = request.headers.origin;
+            if (origin && origin !== 'http://127.0.0.1:' + port) {
+              return reply(response, 403, { error: '请从本机训练台发起训练。' });
+            }
+            if (path === '/api/migration/preview' || path === '/api/migration/restore') {
+              if (request.headers['content-type'] !== 'application/zip') throw new TypeError('请选择 ZIP 迁移包。');
+              return reply(response, 200, await receivePackage(request, path.endsWith('/restore')));
+            }
+            if (path.startsWith('/api/tuning/')) return reply(response, 409, { error: '该功能尚未开发完毕' });
+            if (path === '/api/models') {
+              if (exporting) return reply(response, 409, { error: '正在建立迁移快照。' });
+              return reply(response, 201, await receiveModel(request));
+            }
+            if (path === '/api/records') {
+              if (exporting) return reply(response, 409, { error: '正在建立迁移快照。' });
+              return reply(response, 201, { ids: await records.save(await readJson(request, 30_000_000)) });
+            }
+            const payload = await readJson(request);
+            if (path === '/api/personal-records') {
+              const track = requireTrack(payload.track).id;
+              if (payload.ms !== null && (!Number.isInteger(payload.ms) || payload.ms < 1 || payload.ms > 1_800_000)) {
+                throw new TypeError('请输入 0.001 至 1,800 秒的有效用时。');
+              }
+              return reply(response, 200, await savePersonal(track, payload.ms));
+            }
+            if (exporting && (path === '/api/training' || training || path === '/api/migration/activate')) {
+              return reply(response, 409, { error: '正在建立迁移快照。' });
+            }
+            if (path === '/api/migration/activate') {
+              await rm(migrationHold, { force: true });
+              return reply(response, 200, { migrationHeld: false });
+            }
+            if (held() && (path === '/api/training' || training?.[2] === 'resume')) {
+              return reply(response, 409, { error: '恢复目录的调度已暂停，请在确认源机已停派后启用调度。' });
+            }
+            if (path === '/api/training' || training) {
+              if (!training && payload.workerId && !sameSelection(payload, defaultSelection)) {
+                throw new TypeError('多图车训练仅在本机可用。');
+              }
+              return reply(response, 202, training ? jobs.update(training[1], training[2], payload)
+                : payload.workerId ? fleet.enqueue(payload.workerId, payload) : jobs.start(payload));
+            }
+            if (path === '/api/migration/export') {
+              if (exporting || [...jobs.list(), ...remoteJobs()].some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
+                return reply(response, 409, { error: '导出前请暂停训练。' });
+              }
+              exporting = true;
+              try {
+                await writingPersonal;
+                const file = 'ppkdc-' + Date.now() + '.zip';
+                const report = await migrate('export', join(migrations, file));
+                return reply(response, 200, { files: report.files, bytes: report.bytes,
+                  downloadList: report.downloadList, url: '/api/migration/download/' + file });
+              } finally {
+                exporting = false;
+              }
+            }
+          }
+          return reply(response, 404, { error: '未知接口。' });
+        } catch (error) {
+          if (response.headersSent) return response.destroy(error);
+          const status = error.statusCode ?? (error.code === 'ENOENT' ? 404
+            : error instanceof TypeError || error instanceof SyntaxError || error instanceof RangeError ? 400 : 500);
+          return reply(response, status, { error: error.message });
+        }
+      });
+    },
+  }],
+});
+await app.listen();
+console.log('训练台 http://127.0.0.1:' + port + '/web/');
+setInterval(() => {
+  if (exporting || held()) return;
+  try { jobs.advance(); } catch (error) { console.error(error.message); }
+}, 2000).unref();

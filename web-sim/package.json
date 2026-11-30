@@ -1,0 +1,7 @@
+{
+  "name": "ppkdc-web-runtime",
+  "private": true,
+  "dependencies": {
+    "onnxruntime-web": "1.31.1"
+  }
+}

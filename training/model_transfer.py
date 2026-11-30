@@ -1,0 +1,104 @@
+"""Export and inspect a portable PPO checkpoint with tensor-only model data."""
+
+import argparse
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from stable_baselines3.common.vec_env import DummyVecEnv
+
+from checkpoint import SHARED_FORMAT, restore_checkpoint
+from environment import DEFAULT_KART, DEFAULT_TRACK, KartSimEnvironment
+from settings import validated
+
+MEMBERS = {"state.json", "policy.pth", "policy.optimizer.pth"}
+MAX_MEMBER = 16 * 1024 * 1024
+
+
+def read_member(archive, name):
+    entry = archive.getinfo(name)
+    if entry.file_size > MAX_MEMBER:
+        raise ValueError(f"{name} exceeds the model size limit.")
+    return archive.read(entry)
+
+
+def export_model(source, destination):
+    with ZipFile(source) as archive:
+        state = json.loads(read_member(archive, "state.json"))
+        if state["format"] == SHARED_FORMAT and set(archive.namelist()) == MEMBERS:
+            params = {name: read_member(archive, name) for name in MEMBERS - {"state.json"}}
+        else:
+            with ZipFile(BytesIO(read_member(archive, "policy.zip"))) as policy:
+                data = json.loads(read_member(policy, "data"))
+                params = {name: read_member(policy, name) for name in MEMBERS - {"state.json"}}
+                state["updates"] = data["_n_updates"]
+                state["episodeStarts"] = [not state["environment"]["actions"]]
+        state["format"] = SHARED_FORMAT
+        state["config"].setdefault("track", DEFAULT_TRACK)
+        state["config"].setdefault("kart", DEFAULT_KART)
+        state["config"].setdefault("policyMode", "speed")
+        state["config"]["settings"] = validated(state["config"].get("settings"))
+        state["config"]["parent"] = ""
+        state["config"].pop("stopReason", None)
+        with ZipFile(destination, "x", ZIP_DEFLATED) as output:
+            output.writestr("state.json", json.dumps(state, allow_nan=False))
+            for name, contents in params.items():
+                output.writestr(name, contents)
+
+
+def inspect_model(path):
+    with ZipFile(path) as archive:
+        if len(archive.infolist()) != len(MEMBERS) or set(archive.namelist()) != MEMBERS:
+            raise ValueError("Choose a PPKDC model export ZIP.")
+        for name in MEMBERS:
+            if archive.getinfo(name).file_size > MAX_MEMBER:
+                raise ValueError("Model file exceeds the size limit.")
+        state = json.loads(read_member(archive, "state.json"))
+    if state["format"] != SHARED_FORMAT:
+        raise ValueError("Unsupported model export format.")
+    config = state["config"]
+    config.setdefault("track", DEFAULT_TRACK)
+    config.setdefault("kart", DEFAULT_KART)
+    config.setdefault("policyMode", "speed")
+    active_revision = os.environ.get("PPKDC_GAME_REVISION", "b506105df7f7891520296afed2d97b8eb62cf06d")
+    if config.get("gameRevision", active_revision) != active_revision:
+        raise ValueError("Select the KartSim version used to train this model.")
+    settings = config["settings"] = validated(config.get("settings"))
+    steps, target, initial = state["steps"], config["targetSteps"], config["startSteps"]
+    fixed = config.get("fixedInterval", 0)
+    if not all(type(value) is int and 0 <= value <= 2**53 - 1 for value in (steps, target, initial, fixed, state["updates"])):
+        raise ValueError("Invalid training counters.")
+    if steps < initial or target <= initial or fixed > 1_000_000 or fixed % settings["nSteps"] or (
+            not fixed and (steps > target or target - initial > settings["groupStepBudget"])):
+        raise ValueError("Invalid training budget.")
+    if not 0.000001 <= config["learningRate"] <= 0.01 or not 0 <= config["seed"] < 2**32:
+        raise ValueError("Invalid training parameters.")
+    if (len(state["environment"]["actions"]) > 112_501 or not isinstance(state["episodeStarts"], list) or
+            len(state["episodeStarts"]) != 1 or type(state["episodeStarts"][0]) is not bool):
+        raise ValueError("Invalid episode state.")
+    environment = KartSimEnvironment(mode=config["policyMode"], track=config["track"], kart=config["kart"],
+                                     settings=settings)
+    env = DummyVecEnv([lambda: environment])
+    try:
+        restore_checkpoint(path, env, environment)
+    finally:
+        env.close()
+    return {"config": config, "steps": steps}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=("export", "inspect"))
+    parser.add_argument("path", type=Path)
+    parser.add_argument("output", type=Path, nargs="?")
+    args = parser.parse_args()
+    if args.operation == "export":
+        export_model(args.path, args.output)
+    else:
+        print(json.dumps(inspect_model(args.path), allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

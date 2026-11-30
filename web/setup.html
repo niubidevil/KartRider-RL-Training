@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>训练环境准备</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="layout">
+    <div class="content wide">
+      <section class="panel">
+        <h1>训练环境准备</h1>
+        <p class="muted">从固定来源准备网页、p3553 资源及 Python 训练依赖。完整 p3553 下载约 4.7 GB。</p>
+        <ul id="checks"></ul>
+        <div class="actions">
+          <button data-action="web">准备网页与默认赛道</button>
+          <button data-action="assets">下载并校验完整赛道资源</button>
+          <button data-action="python">准备 Python 训练依赖</button>
+          <button id="check">复检</button>
+          <button class="primary" data-action="start">启动训练台</button>
+        </div>
+        <p id="state" role="status">正在检查。</p>
+        <a href="/api/download-list" download="downloads.json">下载资源清单</a>
+        <a id="trainer" hidden>打开训练台</a>
+        <pre class="plain" id="log"></pre>
+      </section>
+    </div>
+  </main>
+  <script type="module">
+    const get = id => document.getElementById(id);
+    async function check() {
+      const { checks } = await (await fetch('/api/doctor')).json();
+      if (!checks) throw new Error('环境检查失败。');
+      get('checks').replaceChildren(...checks.map(row => {
+        const entry = document.createElement('li');
+        entry.textContent = (row.ready === null ? '可选' : row.ready ? '通过' : '待修复') + ' · ' +
+          row.name + ' · ' + row.detail + (!row.ready && row.repair ? ' · ' + row.repair : '');
+        return entry;
+      }));
+      get('state').textContent = '检查完成。';
+    }
+    let repairing = false;
+    async function monitor() {
+      const info = await (await fetch('/api/repair')).json();
+      if (!info.repair) return;
+      get('log').textContent = info.repair.log;
+      if (info.repair.running) setTimeout(monitor, 1000);
+      else if (repairing) {
+        repairing = false;
+        await check();
+        get('state').textContent = info.repair.exitCode === 0 ? '准备完毕，已完成复检。' : '准备失败，请查看输出。';
+      }
+    }
+    const run = async action => {
+      try {
+        get('state').textContent = '正在处理。';
+        const response = await fetch('/api/repair/' + action, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error);
+        if (payload.trainer) {
+          get('trainer').href = payload.trainer;
+          get('trainer').hidden = false;
+          get('state').textContent = '训练台已请求启动。';
+        } else {
+          repairing = true;
+          await monitor();
+        }
+      } catch (error) {
+        get('state').textContent = error.message;
+      }
+    };
+    document.querySelectorAll('[data-action]').forEach(button => {
+      button.addEventListener('click', () => void run(button.dataset.action));
+    });
+    get('check').addEventListener('click', () => void check());
+    await check();
+  </script>
+</body>
+</html>

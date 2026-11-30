@@ -1,0 +1,15 @@
+/.runtime/
+/.vite/
+/runs/
+/LocalGame/
+/参考资料/
+/.aws/
+node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+!.env.example
+*.pem
+*.key

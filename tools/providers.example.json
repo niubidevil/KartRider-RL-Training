@@ -1,0 +1,13 @@
+[
+  {
+    "id": "primary",
+    "model": "replace-with-model-name",
+    "endpoint": "https://replace-with-provider.example/v1/chat/completions",
+    "keyEnv": "PPKDC_PRIMARY_API_KEY"
+  },
+  {
+    "id": "local",
+    "model": "replace-with-local-model-name",
+    "endpoint": "http://127.0.0.1:11434/v1/chat/completions"
+  }
+]
