@@ -112,12 +112,23 @@ try {
   });
   const page = await browser.newPage({ viewport: { width: 810, height: 760 } });
   const errors = [];
+  const diagnostics = [];
+  const nativeAssets = new Set();
   page.on('pageerror', message => errors.push(message.message));
+  page.on('console', message => {
+    if (['error', 'warning'].includes(message.type())) diagnostics.push(message.text());
+  });
+  page.on('response', response => {
+    const uri = new URL(response.url());
+    if (response.status() >= 400) diagnostics.push(response.status() + ' ' + response.url());
+    else if (uri.origin === origin && uri.pathname.startsWith('/p3553/')) nativeAssets.add(decodeURIComponent(uri.pathname.slice(7)));
+  });
   await page.goto(origin + '/web/#live');
   const cases = (process.env.PPKDC_LIVE_TEST_TRACKS?.split(',') ?? ['village_F01', 'village_R01']).filter(Boolean)
     .map(id => [id, 373]);
   if (process.env.PPKDC_TEST_CUSTOM_ASSETS === '1') cases.push(await importCustomRace());
   const { vehicleById } = await import('../web-sim/race-catalog.mjs');
+  let verifyMissingAssets = process.env.PPKDC_TEST_NATIVE_MISSING_ASSET === '1';
   for (const [id, kart] of cases) {
     const selection = requireSelection({ track: id, kart });
     const vehicle = vehicleById(kart);
@@ -133,16 +144,47 @@ try {
     const [recordId] = (await response.json()).ids;
     await page.evaluate(id => dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: '', id } })), recordId);
     await page.waitForFunction(id => document.querySelector('#race-record').value === id, recordId);
-    await page.locator('#play-3d').click();
-    await page.waitForFunction(() => {
-      const canvas = document.querySelector('#game-scene');
+    if (verifyMissingAssets) {
+      const asset = origin + '/p3553/stage_common.rho';
+      await page.route(asset, route => route.fulfill({ status: 404 }));
+      await page.locator('#play-3d').click();
+      const prepare = page.getByRole('button', { name: '下载所缺资源' });
+      await prepare.waitFor({ timeout: 115_000 });
+      assert.match(await page.locator('#scene-playback-status').textContent(), /stage_common\.rho/);
+      await page.unroute(asset);
+      await prepare.click();
+      verifyMissingAssets = false;
+    } else {
+      await page.locator('#play-3d').click();
+    }
+    await page.waitForFunction(({ kart, laps }) => {
+      const frame = document.querySelector('#game-scene');
       const status = document.querySelector('#scene-playback-status').textContent;
-      return status === '正在逐帧执行本局记录。' && Number(canvas.dataset.triangles) > 0 && Number(canvas.dataset.kartDraws) > 0 ||
-        status.startsWith('无法播放');
-    }, {}, { timeout: 75_000 });
+      if (status.startsWith('无法播放')) return true;
+      const game = frame.contentWindow.__kartRenderQaApp;
+      return status === 'KartSim 正在播放本局。' && game?.presenter.stageName === 'TimeAttackStage' &&
+        game.session.selection.vehicleItemId === kart && game.track.data.lapTarget === laps &&
+        (kart < 2_000_000_000 || game.kartView.modelMount.getObjectByName('ppkdc-custom-kart-' + kart)?.visible) &&
+        game.presenter.currentRaceStage.ui.gameplayUi && game.session.tachometer && game.session.characterRender &&
+        game.session.cameraMode === 'drive' && game.engineRenderStats.triangles > 0;
+    }, { kart, laps: selection.laps }, { timeout: 100_000 }).catch(async error => {
+      const state = await page.evaluate(() => {
+        const game = document.querySelector('#game-scene').contentWindow.__kartRenderQaApp;
+        return { status: document.querySelector('#scene-playback-status').textContent, stage: game?.presenter.stageName,
+          race: game?.session.selection, phase: game?.session.lifecycle.phase, halted: game?.shell.halted,
+          loading: game?.hud?.debugTextList?.textContent };
+      });
+      throw new Error(JSON.stringify({ state, errors, diagnostics }, null, 2), { cause: error });
+    });
     if (await page.locator('#scene-playback-status').textContent().then(message => message.startsWith('无法播放'))) {
       assert.fail(await page.locator('#scene-playback-status').textContent());
     }
+    assert.ok(await page.evaluate(() => {
+      const physics = document.querySelector('#game-scene').contentWindow.__kartRenderQaApp.session.physics;
+      const slot = physics.runtime.animationSlot;
+      physics.setAnimationSlot((slot + 1) % 7);
+      return physics.runtime.animationSlot === slot && physics.timeAttackTachometerAnimationState() === (slot + 1) % 7;
+    }), 'Displayed animation must not change the fixed-step transform-booster slot.');
     const start = performance.now();
     if (process.env.PPKDC_ACCELERATE_PLAYBACK === '1') {
       await page.clock.install();
@@ -158,12 +200,20 @@ try {
     });
     assert.ok(await page.locator('#game-scene').getAttribute('data-result'), await page.locator('#scene-playback-status').textContent());
     const result = JSON.parse(await page.locator('#game-scene').getAttribute('data-result'));
+    const playbackWallTime = performance.now() - start;
     assert.deepEqual(result, { finished: true, laps: selection.laps, completedLaps: selection.laps, section: record.section,
       elapsedMs: record.durationMs, crashes: record.crashes, matches: true });
-    if (process.env.PPKDC_ACCELERATE_PLAYBACK !== '1') assert.ok(performance.now() - start > record.durationMs - 1500);
+    await page.waitForFunction(({ duration, crashes }) => {
+      const game = document.querySelector('#game-scene').contentWindow.__kartRenderQaApp;
+      const card = game?.presenter.currentRaceStage?.ui?.result?.values;
+      return game?.session.lifecycle.phase === 4 && game.session.lifecycle.finishElapsedMs === duration &&
+        card?.elapsedMs === duration && card.crashCount === crashes;
+    }, { duration: record.durationMs, crashes: record.crashes }, { timeout: 15_000 });
+    if (process.env.PPKDC_ACCELERATE_PLAYBACK !== '1') assert.ok(playbackWallTime > record.durationMs - 1500);
     assert.deepEqual(errors, []);
-    console.log(id, JSON.stringify(result), '3D triangles', await page.locator('#game-scene').getAttribute('data-triangles'),
-      'real-time seconds', ((performance.now() - start) / 1000).toFixed(1));
+    console.log(id, JSON.stringify(result), 'native TimeAttackStage, HUD and result',
+      'replay seconds', (playbackWallTime / 1000).toFixed(1));
+    if (process.env.PPKDC_NATIVE_TRACE_ASSETS === '1') console.log('Native assets:', [...nativeAssets].sort().join(', '));
   }
 } finally {
   await browser?.close();

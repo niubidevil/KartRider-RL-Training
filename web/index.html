@@ -138,10 +138,11 @@
           <button type="button" id="pause-3d" disabled>暂停</button>
           <button type="button" id="stop-3d" disabled>停止</button>
           <button type="button" id="save-live-record" hidden>保存本局记录</button>
+          <button type="button" id="prepare-native-assets" hidden>下载所缺资源</button>
         </div>
         <p id="scene-playback-status" role="status"></p>
         <p id="scene-run-readout"></p>
-        <canvas id="game-scene" width="960" height="540" aria-label="KartSim 实时赛程画面" hidden></canvas>
+        <iframe id="game-scene" title="KartSim 原版比赛画面" allow="autoplay; fullscreen" hidden></iframe>
       </section>
       <section data-page="live" class="panel" id="race-panel" hidden aria-labelledby="track-heading">
         <div class="section-heading"><h2 id="track-heading">走线回放与跑测</h2><small>网页仿真计时</small></div>

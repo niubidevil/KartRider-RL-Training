@@ -25,7 +25,7 @@
 .subnav { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
 .subnav a, .bar nav a[aria-current="page"] { padding: .45rem .65rem; }
 .subnav a[aria-current="page"], .bar nav a[aria-current="page"] { border-bottom: 2px solid var(--gold); }
-#game-scene { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: var(--surface); }
+#game-scene { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border: 0; background: var(--surface); }
 #race-record { max-width: min(24rem, 80vw); }
 .notice { border-inline-start: .2rem solid var(--gold); padding: .55rem .8rem; }
 .resource-list { padding-inline-start: 0; list-style: none; }

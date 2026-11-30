@@ -20,6 +20,7 @@ import { hashValue, resourceFile, trackIdentity, vehicleIdentity } from './resou
 import { buildStandings } from './race-standings.mjs';
 import { register as registerTypescript } from '../.runtime/KartSim-main/client/node_modules/tsx/dist/esm/api/index.mjs';
 import { prepareTrackRuntime } from './prepare-track-runtime.mjs';
+import { gameFiles } from './serve-game-files.mjs';
 import { gameRevision, gameRoot, listGameVersions, registerGameImports, requestedGameVersion,
   requestedRevision, resolveGameImport, validRevision } from './game-version.mjs';
 
@@ -30,10 +31,12 @@ registerTypescript();
 const { archiveReader } = await import('./archive-files.mjs');
 import { raceRecords } from './race-records.mjs';
 const resources = await import('./manage-resources.mjs');
-const sceneAssets = await import('./scene-assets.mjs');
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mirror = join(gameRoot, 'mirror');
+const serveGameFile = await gameFiles(mirror);
+const sourceIndex = await readFile(join(gameRoot, 'client', 'index.html'), 'utf8');
+const nativeStyles = /href="(\/assets\/[^"/]+\.css)"/.exec(sourceIndex)?.[1];
 process.env.PPKDC_GAME_ROOT = gameRoot;
 process.env.PPKDC_GAME_REVISION = gameRevision;
 const runs = process.env.PPKDC_RUNS_DIR ?? join(root, 'runs');
@@ -272,8 +275,25 @@ const app = await createServer({
     name: 'ppkdc-selected-game-version',
     enforce: 'pre',
     resolveId(source) { return resolveGameImport(source)?.replaceAll('\\', '/'); },
-    transformIndexHtml: { order: 'pre', handler() {
-      return [{ tag: 'meta', attrs: { name: 'ppkdc-game-revision', content: gameRevision }, injectTo: 'head-prepend' }];
+    transform(source, id) {
+      // The local viewer prepares an offline race explicitly. Ordinary KartSim startup
+      // retains its own resource picker and account screens.
+      if (id.replaceAll('\\', '/').endsWith('/client/src/app/application-construction.ts')) {
+        if (!source.includes('owner.loadVersionedResources();')) throw new Error('该 KartSim 版本的原版比赛启动流程需要适配。');
+        return source.replace('owner.loadVersionedResources();',
+          'if (!globalThis.ppkdcLocalRace) owner.loadVersionedResources();');
+      }
+      if (id.replaceAll('\\', '/').endsWith('/client/src/generated/app.js')) {
+        return source.replace('ZD.mountGhostMenu();', 'if (!globalThis.ppkdcLocalRace) ZD.mountGhostMenu();')
+          .replace('If0(() => ZD.canReloadForUpdate());', 'if (!globalThis.ppkdcLocalRace) If0(() => ZD.canReloadForUpdate());');
+      }
+    },
+    transformIndexHtml: { order: 'pre', handler(_html, context) {
+      const tags = [{ tag: 'meta', attrs: { name: 'ppkdc-game-revision', content: gameRevision }, injectTo: 'head-prepend' }];
+      if (context.path === '/web/native-race.html' && nativeStyles) {
+        tags.push({ tag: 'link', attrs: { rel: 'stylesheet', href: nativeStyles }, injectTo: 'head' });
+      }
+      return tags;
     } },
   }, {
     name: 'ppkdc-local-training',
@@ -281,6 +301,16 @@ const app = await createServer({
       server.middlewares.use(async (request, response, next) => {
         const url = new URL(request.url, 'http://127.0.0.1');
         const path = url.pathname;
+        if (/^\/(?:p3553|__p3553|assets|ui|classic-hud)\//.test(path)) {
+          try {
+            const relativePath = decodeURIComponent(path.slice(1));
+            if (relativePath.includes('\\') || relativePath.split('/').some(part => part === '..' || part === '.')) {
+              return response.writeHead(400).end();
+            }
+            return await serveGameFile(request, response, relativePath);
+          }
+          catch { return response.writeHead(400).end(); }
+        }
         if (!path.startsWith('/api/')) return next();
         try {
           const pageRevision = request.headers['x-ppkdc-game-revision'];
@@ -289,6 +319,9 @@ const app = await createServer({
           }
           if (request.method === 'GET' && path === '/api/download-list') {
             return await sendFile(response, join(root, 'tools', 'downloads.json'), 'application/json');
+          }
+          if (request.method === 'GET' && path === '/api/vehicle-settings') {
+            return reply(response, 200, { disabledVehicleIds: [], version: gameRevision, updatedAt: 0 });
           }
           if (request.method === 'GET' && path === '/api/catalog') return reply(response, 200, raceCatalog());
           if (request.method === 'GET' && path === '/api/resources') {
@@ -305,17 +338,34 @@ const app = await createServer({
             response.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
             return response.end(data);
           }
-          if (request.method === 'GET' && path.startsWith('/api/scene/')) {
-            const kind = url.searchParams.get('kind');
-            const id = url.searchParams.get('id');
-            const hash = url.searchParams.get('hash');
-            if (path === '/api/scene/describe') return reply(response, 200, await sceneAssets.describeScene(kind, id, hash));
-            if (path === '/api/scene/file') {
-              if (url.searchParams.get('revision') !== gameRevision) return reply(response, 409, { error: '游戏端版本已变化。' });
-              const bytes = await sceneAssets.readSceneAsset(kind, id, url.searchParams.get('archive'), url.searchParams.get('file'), hash);
-              response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length });
+          if (request.method === 'GET' && path === '/api/track/custom') {
+            const track = requireTrack(url.searchParams.get('track'));
+            if (!track.custom) return reply(response, 404, { error: '该赛道不是自定义地图。' });
+            if (url.searchParams.get('hash') !== trackIdentity(track)) {
+              return reply(response, 409, { error: '自定义赛道已变化，请重新选择。' });
+            }
+            if (url.searchParams.get('data') === 'container') {
+              const bytes = await readFile(resourceFile('tracks', track.id, 'track.rho'));
+              if (track.fileHash && hashValue(bytes) !== track.fileHash) {
+                return reply(response, 409, { error: '自定义赛道已变化，请重新选择。' });
+              }
+              response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length,
+                'Cache-Control': 'no-store' });
               return response.end(bytes);
             }
+            const files = track.files ?? (await archiveReader(track.archive)).files.map(row => ({ path: row.path, size: row.size ?? 0 }));
+            return reply(response, 200, { id: track.id.slice('custom_'.length), name: track.title, author: '',
+              theme: track.theme ?? 'village', laps: track.laps, difficulty: track.difficulty ?? 2,
+              roadExtent: track.roadExtent, sha256: track.fileHash ?? track.contentHash, size: track.bytes,
+              items: 0, updatedAt: 0, files, source: 'server' });
+          }
+          if (request.method === 'GET' && path === '/api/track/native-path') {
+            const track = requireTrack(url.searchParams.get('track'));
+            if (url.searchParams.get('hash') !== trackIdentity(track)) {
+              return reply(response, 409, { error: '赛道资源已变化，请重新选择。' });
+            }
+            const folder = /^track_(.+)\.rho$/i.exec(track.archive)?.[1] ?? track.folder;
+            return reply(response, 200, { path: track.path.includes('/') ? track.path : `track_/${folder}/${track.path}` });
           }
           if (request.method === 'GET' && path === '/api/game-versions') return reply(response, 200, {
             active: gameRevision, requested: requestedRevision(), versions: listGameVersions(),
@@ -431,12 +481,15 @@ const app = await createServer({
             }
             if (path.startsWith('/api/tuning/')) return reply(response, 409, { error: '该功能尚未开发完毕' });
             const asset = /^\/api\/resources\/(tracks|vehicles)\/(enable|disable|import)$/.exec(path);
-            if (asset || path === '/api/resources/container') {
+            if (asset || path === '/api/resources/container' || path === '/api/resources/native-assets') {
               if (managingAssets || exporting || jobs.list().some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
                 return reply(response, 409, { error: '请暂停训练并等待当前资源或迁移操作完成。' });
               }
               managingAssets = true;
               try {
+                if (path === '/api/resources/native-assets') {
+                  return reply(response, 200, await resources.prepareNativeAssets((await readJson(request)).names));
+                }
                 if (!asset) return reply(response, 201, await resources.importContainer(url.searchParams.get('name'), request));
                 const [, type, action] = asset;
                 if (action === 'import') {

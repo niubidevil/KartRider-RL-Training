@@ -58,7 +58,7 @@ async function verifyFile(path, info) {
   return hash.digest('hex') === info.sha256;
 }
 
-async function saveAsset(name, input) {
+async function saveAsset(name, input, markPending = true) {
   const info = assetsManifest().get(name);
   if (!info || !/^[a-z0-9_.@-]+$/i.test(name)) throw new TypeError('文件不在当前版本资源清单内。');
   const target = fileURLToPath(installedAsset(name));
@@ -76,7 +76,7 @@ async function saveAsset(name, input) {
     if (!(await verifyFile(temporary, info))) throw new TypeError('资源长度或 SHA-256 与版本清单不一致。');
     await rename(temporary, target);
     const next = structuredClone(registry());
-    if (!next.pending.includes(name)) {
+    if (markPending && !next.pending.includes(name)) {
       next.pending.push(name);
       writeRegistry(next);
     }
@@ -88,6 +88,23 @@ async function saveAsset(name, input) {
 export async function importContainer(name, input) {
   await saveAsset(name, input);
   return { name };
+}
+
+async function fetchAsset(name, markPending) {
+  const info = assetsManifest().get(name);
+  if (assetPresent(name) && await verifyFile(installedAsset(name), info)) return;
+  const upstream = 'https://media.githubusercontent.com/media/kbl13350/KartSim/' + gameRevision + '/mirror/p3553/';
+  await saveAsset(name, Readable.from(upstreamAssetBytes(info, upstream), { objectMode: false }), markPending);
+}
+
+export async function prepareNativeAssets(names) {
+  if (!Array.isArray(names) || !names.length || names.length > 32 ||
+      names.some(name => typeof name !== 'string' || !/^[a-z0-9_.@-]+$/i.test(name) || !assetsManifest().has(name))) {
+    throw new TypeError('原版实机资源列表无效。');
+  }
+  const unique = [...new Set(names)];
+  for (const name of unique) await fetchAsset(name, false);
+  return { files: unique };
 }
 
 function testVehicle(data) {
@@ -118,11 +135,7 @@ export async function enableResource(type, id) {
   const methods = group(type);
   const item = methods.get(id);
   if (!item || item.reason) throw new TypeError(item?.reason ?? '未登记的图车。');
-  for (const name of methods.dependencies(item)) {
-    if (assetPresent(name) && await verifyFile(installedAsset(name), assetsManifest().get(name))) continue;
-    const upstream = 'https://media.githubusercontent.com/media/kbl13350/KartSim/' + gameRevision + '/mirror/p3553/';
-    await saveAsset(name, Readable.from(upstreamAssetBytes(assetsManifest().get(name), upstream), { objectMode: false }));
-  }
+  for (const name of methods.dependencies(item)) await fetchAsset(name, true);
   if (type === 'tracks') {
     const reader = await archiveReader(item.archive, [item.path]);
     await testRace(await decodeSelectedTrack(await reader.read(item.path), item), defaultSelection.kart);
@@ -214,6 +227,7 @@ export async function importCustomMap(bytes) {
   const item = {
     id, title: design.name, folder: id, mode: 'speed', laps: design.laps, path: 'track.1s',
     archive: 'custom~' + id, custom: true, ...(thumb ? { thumb: 'ppkdc-thumb.png' } : {}),
+    theme: design.theme, difficulty: design.difficulty, files: summary.files,
     roadExtent: Number.isFinite(summary.roadExtent) ? Math.min(20_000, summary.roadExtent) : undefined,
     fileHash: summary.sha256, contentHash: hashValue(JSON.stringify([summary.sha256, design.laps])),
     bytes: container.length + (thumb?.length ?? 0),
@@ -289,7 +303,8 @@ export async function importCustomVehicle(data) {
   if (physics.mass <= 0 || physics.forwardAccel <= 0) throw new TypeError('车辆质量及向前加速参数须为正数。');
   const visual = { autoChargeLowSpeed: 100, driftGaugeReset: true, wheelPosition: .85 };
   const fileHash = hashValue(model);
-  const item = { id: data.id, title: data.title.trim(), physics, dimensions, visual, custom: true, bytes: model.length,
+  const item = { id: data.id, title: data.title.trim(), baseVehicle: data.baseVehicle ?? defaultSelection.kart,
+    physics, dimensions, visual, custom: true, bytes: model.length,
     fileHash, contentHash: hashValue(JSON.stringify([physics, dimensions, visual, fileHash])) };
   await verifyVehicle(item);
   return storeCustom('vehicles', item, { 'model.glb': model });

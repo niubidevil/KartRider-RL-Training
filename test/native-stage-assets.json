@@ -1,0 +1,13 @@
+[
+  "DataPack1_00000.rho5", "DataPack1_00001.rho5", "DataPack2_00000.rho5", "DataPack2_00004.rho5",
+  "DataPack2_00006.rho5", "DataPack2_00007.rho5", "DataPack2_00008.rho5", "DataPack2_00009.rho5",
+  "DataPack2_00010.rho5", "DataPack2_00011.rho5", "DataPack2_00012.rho5", "DataPack2_00013.rho5",
+  "DataPack2_00014.rho5", "DataPack2_00015.rho5", "DataPack2_00016.rho5", "DataPack2_00017.rho5",
+  "DataPack2_00018.rho5", "DataPack4_00000.rho5",
+  "aaa.pk", "character_.rho", "character_common.rho", "character_dao.rho", "effect.rho",
+  "gui_font.rho", "gui_monocoque.rho", "gui_windowTemplate.rho", "item.rho",
+  "sound_bgm_main.rho", "sound_bgm_village.rho", "sound_bgm_village2.rho", "sound_fx_etc.rho",
+  "sound_fx_item.rho", "sound_fx_kart.rho", "sound_fx_road.rho", "sound_fx_surround.rho", "stage_common.rho",
+  "stage_speedIndiGame.rho", "stage_speedTeamGame.rho", "stage_timeAttack.rho", "stuff.rho", "stuff2_plate.rho",
+  "theme_common.rho", "theme_village.rho", "track_common.rho", "zeta_cn_ppl.rho"
+]

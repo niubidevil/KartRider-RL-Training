@@ -27,7 +27,7 @@ async function api(path, value, expected = 200) {
   return result;
 }
 
-async function waitFor(predicate, limit = 55_000) {
+async function waitFor(predicate, limit = 120_000) {
   const end = Date.now() + limit;
   while (Date.now() < end) {
     const result = await predicate();
@@ -97,9 +97,12 @@ async function browserModel(run) {
     await page.getByRole('button', { name: '实机跑（3D） ' + run, exact: true }).click();
     const feedback = page.locator('#scene-playback-status');
     const canvas = page.locator('#game-scene');
-    await page.waitForFunction(() => Number(document.querySelector('#game-scene').dataset.kartDraws) > 0 ||
-      document.querySelector('#scene-playback-status').textContent.startsWith('无法播放'));
-    assert.ok(Number(await canvas.getAttribute('data-kart-draws')) > 0, await feedback.textContent());
+    await page.waitForFunction(() => {
+      const game = document.querySelector('#game-scene').contentWindow.__kartRenderQaApp;
+      return document.querySelector('#scene-playback-status').textContent.startsWith('无法播放') ||
+        game?.presenter.stageName === 'TimeAttackStage' && game.session.cameraMode === 'drive' && game.engineRenderStats.triangles > 0;
+    }, {}, { timeout: 90_000 });
+    assert.ok(!(await feedback.textContent()).startsWith('无法播放'), await feedback.textContent());
     const pause = page.locator('#pause-3d');
     await pause.click();
     const frozen = await page.locator('#scene-run-readout').textContent();
