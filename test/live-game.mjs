@@ -145,7 +145,7 @@ try {
     await page.evaluate(id => dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: '', id } })), recordId);
     await page.waitForFunction(id => document.querySelector('#race-record').value === id, recordId);
     if (verifyMissingAssets) {
-      const asset = origin + '/p3553/stage_common.rho';
+      const asset = /\/p3553\/stage_common\.rho(?:\?.*)?$/;
       await page.route(asset, route => route.fulfill({ status: 404 }));
       await page.locator('#play-3d').click();
       const prepare = page.getByRole('button', { name: '下载所缺资源' });

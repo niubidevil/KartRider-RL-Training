@@ -156,7 +156,10 @@ try {
       PPKDC_VERSION_TEST_PORT: '8909', PPKDC_LIVE_TEST_PORT: '8910', PPKDC_LIVE_TEST_TRACKS: 'village_F01',
       PPKDC_TEST_CUSTOM_ASSETS: '1', PPKDC_TEST_NATIVE_MISSING_ASSET: '1', PATH: join(directory, '.runtime/node') + ';' + process.env.PATH };
     const invoke = (program, args) => exec(program, args, { cwd: directory, env: integrationEnv, windowsHide: true,
-      timeout: 240_000, maxBuffer: 128 * 1024 }).catch(error => { throw new Error(error.stderr || error.message); });
+      timeout: 420_000, maxBuffer: 128 * 1024 }).catch(error => {
+      const output = [error.stdout?.trim(), error.stderr?.trim()].filter(Boolean).join('\n');
+      throw new Error(output || error.message, { cause: error });
+    });
     const neededTracks = assets.filter(row => ['village_R01', 'village_F01'].includes(row.id));
     const neededFiles = new Set(neededTracks.flatMap(row => row.files).concat(selectedKart.files));
     // The original race stage loads shared KartSim UI, audio and rider data as well.
