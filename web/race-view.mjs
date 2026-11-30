@@ -1,6 +1,7 @@
 import { createRace, controls, decodeSelectedTrack, tickMs } from '../web-sim/kartsim.mjs';
 import { createReplay } from './replay.mjs';
 import { replayKeys, validateRecording } from '../web-sim/recording.mjs';
+import { checkRaceConfiguration, pinnedGameRevision } from '../web-sim/recording-format.mjs';
 
 import { get, request, clock } from './shared.mjs';
 const canvas = get('race-canvas');
@@ -138,7 +139,8 @@ export async function initializeRace(track, kart) {
       loadedRoad = selectedRoad;
     }
     const road = loadedRoad;
-    const race = await createRace(road, kart.id);
+    const vehicleData = kart.custom ? { spec: kart.physics, visual: kart.visual, dimensions: kart.dimensions } : undefined;
+    const race = await createRace(road, kart.id, { vehicleData });
     if (signal.aborted) {
       race.dispose();
       return;
@@ -149,7 +151,9 @@ export async function initializeRace(track, kart) {
     const replay = createReplay(draw, signal);
     race.onStep = replay.record;
     race.onEdges = replay.edges;
-    const config = { track: track.id, kart: kart.id, engineGrade: 5, controlMs: tickMs, startBoost: false, nitroInventory: false };
+    const config = { track: track.id, kart: kart.id, laps: race.lapTarget, raceMode: track.raceMode,
+      gameRevision: track.gameRevision ?? pinnedGameRevision, trackHash: track.contentHash, kartHash: kart.contentHash,
+      engineGrade: 5, controlMs: tickMs, startBoost: false, nitroInventory: false };
     let last = 0;
     let accumulator = 0;
     function render(now) {
@@ -197,10 +201,10 @@ export async function initializeRace(track, kart) {
       let policy;
       try {
         const { loadPolicy } = await import('../web-sim/browser-policy.mjs');
-        policy = await loadPolicy('/api/runs/' + encodeURIComponent(name), track.id, kart.id);
+        policy = await loadPolicy('/api/runs/' + encodeURIComponent(name), track.id, kart.id, config);
         if (stamp !== generation) return;
         const settings = policy.metadata.settings ?? {};
-        policyRace = await createRace(road, kart.id, settings);
+        policyRace = await createRace(road, kart.id, { ...settings, vehicleData });
         if (stamp !== generation) return;
         replay.begin(policyRace.state(), { ...config, engineGrade: policyRace.engineGrade, startBoost: policyRace.startBoost,
           nitroInventory: policyRace.nitroInventory, controlMs: tickMs * policy.metadata.ticksPerAction, cruise: 150 });
@@ -243,11 +247,11 @@ export async function initializeRace(track, kart) {
       try {
         validateRecording(record);
         const options = { ...record.configuration };
-        if (options.track !== track.id || options.kart !== kart.id) throw new Error('请选择与记录一致的赛道和车型。');
+        checkRaceConfiguration(record, config);
         if (reference) Object.assign(options, { startBoost: true, nitroInventory: true });
         start('idle');
         const stamp = generation;
-        player = await createRace(road, kart.id, options);
+        player = await createRace(road, kart.id, { ...options, vehicleData });
         if (stamp !== generation || signal.aborted) return;
         replay.begin(player.state(), options);
         player.onStep = replay.record;

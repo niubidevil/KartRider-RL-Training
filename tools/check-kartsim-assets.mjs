@@ -5,36 +5,11 @@ import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { hashFile, inspectOriginalResources } from '../web-sim/original-resources.mjs';
+import { hashFile, inspectOriginalResources, upstreamAssetBytes } from '../web-sim/original-resources.mjs';
 
 const mirror = fileURLToPath(new URL('../.runtime/KartSim-main/mirror/', import.meta.url));
 const { p3553: plan } = JSON.parse(await readFile(new URL('./downloads.json', import.meta.url), 'utf8'));
 const upstream = plan.urlBase;
-
-async function* assetBytes(file) {
-  const segment = 8 * 1024 ** 2;
-  const url = upstream + encodeURIComponent(file.name);
-  const segmented = file.size > segment;
-  for (let start = 0; start < Math.max(file.size, 1); start += segment) {
-    const end = Math.min(start + segment, file.size) - 1;
-    const response = await fetch(url, {
-      redirect: 'error', signal: AbortSignal.timeout(65_000),
-      headers: segmented ? { Range: `bytes=${start}-${end}` } : undefined,
-    });
-    if (!response.body || response.status !== (segmented ? 206 : 200) ||
-        (segmented && response.headers.get('content-range') !== `bytes ${start}-${end}/${file.size}`)) {
-      await response.body?.cancel();
-      throw new Error('Unexpected upstream response: HTTP ' + response.status);
-    }
-    let length = 0;
-    for await (const chunk of response.body) {
-      length += chunk.length;
-      if (length > end - start + 1) throw new Error('Upstream response exceeds the requested size.');
-      yield chunk;
-    }
-    if (length !== end - start + 1) throw new Error('Incomplete upstream response.');
-  }
-}
 
 async function fetchAsset(file) {
   const destination = join(mirror, 'p3553', file.name);
@@ -42,7 +17,7 @@ async function fetchAsset(file) {
   const hash = createHash('sha256');
   let received = 0;
   try {
-    await pipeline(Readable.from(assetBytes(file), { objectMode: false }), new Transform({
+    await pipeline(Readable.from(upstreamAssetBytes(file, upstream), { objectMode: false }), new Transform({
       transform(chunk, _, callback) {
         received += chunk.length;
         if (received > file.size) return callback(new Error('Size exceeds the pinned manifest.'));

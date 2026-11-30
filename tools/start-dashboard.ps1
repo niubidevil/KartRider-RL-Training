@@ -46,10 +46,8 @@ if (!$node) {
 }
 
 $vite = Join-Path $project '.runtime\KartSim-main\client\node_modules\vite\dist\node\index.js'
-$track = Join-Path $project '.runtime\KartSim-main\mirror\p3553\track_village_R01.rho'
 $ort = Join-Path $project 'web-sim\node_modules\onnxruntime-web\package.json'
-$simulatorReady = (Test-Path -LiteralPath $vite -PathType Leaf) -and (Test-Path -LiteralPath $ort -PathType Leaf) -and
-    (Test-Path -LiteralPath $track -PathType Leaf) -and (Get-Item -LiteralPath $track).Length -eq 1329408
+$simulatorReady = (Test-Path -LiteralPath $vite -PathType Leaf) -and (Test-Path -LiteralPath $ort -PathType Leaf)
 $entry = if ($Setup -or !$simulatorReady) { 'web-sim/bootstrap.mjs' } else { 'web-sim/server.mjs' }
 Push-Location -LiteralPath $project
 try {

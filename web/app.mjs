@@ -4,6 +4,8 @@ import { initializeTools } from './tools-view.mjs';
 import { initializeSelection } from './race-selection.mjs';
 import { initializePages } from './pages.mjs';
 import { initializeRaceRecords } from './race-records-view.mjs';
+import { initializeResources } from './resources-view.mjs';
+import { initializeGameLive } from './game-live-view.mjs';
 
 const refresh = initializeTraining();
 void initializeSelection((track, kart) => {
@@ -12,4 +14,6 @@ void initializeSelection((track, kart) => {
 });
 initializeTools();
 initializeRaceRecords();
+initializeResources();
+initializeGameLive();
 initializePages();

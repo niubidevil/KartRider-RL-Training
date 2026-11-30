@@ -9,6 +9,31 @@ export async function hashFile(path) {
   return hash.digest('hex');
 }
 
+export async function* upstreamAssetBytes(file, upstream) {
+  const segment = 8 * 1024 ** 2;
+  const url = upstream + encodeURIComponent(file.name);
+  const segmented = file.size > segment;
+  for (let start = 0; start < Math.max(file.size, 1); start += segment) {
+    const end = Math.min(start + segment, file.size) - 1;
+    const response = await fetch(url, {
+      redirect: 'error', signal: AbortSignal.timeout(65_000),
+      headers: segmented ? { Range: `bytes=${start}-${end}` } : undefined,
+    });
+    if (!response.body || response.status !== (segmented ? 206 : 200) ||
+        (segmented && response.headers.get('content-range') !== `bytes ${start}-${end}/${file.size}`)) {
+      await response.body?.cancel();
+      throw new Error(file.name + ' 下载失败，HTTP ' + response.status);
+    }
+    let length = 0;
+    for await (const chunk of response.body) {
+      length += chunk.length;
+      if (length > end - start + 1) throw new Error(file.name + ' 超出所请求的字节长度。');
+      yield chunk;
+    }
+    if (length !== end - start + 1) throw new Error(file.name + ' 下载不完整。');
+  }
+}
+
 export async function inspectOriginalResources(mirror, { verifyHashes = false, only } = {}) {
   const manifest = JSON.parse(await readFile(join(mirror, '__p3553', 'resources'), 'utf8'));
   if (manifest.version !== 'p3553' || !Array.isArray(manifest.files) || !manifest.files.length) {

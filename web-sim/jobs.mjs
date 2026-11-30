@@ -7,6 +7,8 @@ import {
 import { join } from 'node:path';
 import { defaultSelection, requireSelection, sameSelection, selectionOf } from './race-catalog.mjs';
 import { contract, defaults, validateSettings } from './training-settings.mjs';
+import { gameRevision } from './game-version.mjs';
+import { pinnedGameRevision } from './recording-format.mjs';
 
 export const validRunName = name => typeof name === 'string' && /^[a-z0-9][a-z0-9_-]{0,100}$/i.test(name);
 const validRate = rate => Number.isFinite(rate) && rate >= 0.000001 && rate <= 0.01;
@@ -35,6 +37,13 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
   mkdirSync(stateDir, { recursive: true });
   const jobFile = name => join(stateDir, name + '.json');
   const runDirectory = name => join(runs, name);
+  const currentVersion = job => (job.gameRevision ?? pinnedGameRevision) === gameRevision;
+
+  function selectionError(job) {
+    if (!currentVersion(job)) return '请切换至训练任务所用的游戏端版本。';
+    try { requireSelection(job); } catch (error) { return error.message; }
+    return '';
+  }
 
   function inspect(job) {
     const logPath = join(stateDir, job.name + '.log');
@@ -51,13 +60,30 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     const attempt = events.findLastIndex(event => event.event === 'launch');
     const latest = events.slice(Math.max(attempt, 0));
     const last = latest.at(-1);
-    const update = events.findLast(event => ['update', 'paused', 'evaluating', 'complete'].includes(event.event));
+    const update = latest.findLast(event => ['update', 'paused', 'evaluating', 'complete'].includes(event.event));
     const metrics = latest.findLast(event => event.event === 'update');
-    const start = events.findLast(event => event.event === 'start');
+    const start = latest.findLast(event => event.event === 'start');
+    const earlierStart = events.findLast(event => event.event === 'start');
+    const sealedSteps = Math.max(start?.steps ?? 0, events.findLast(event => event.event === 'paused' ||
+      (event.event === 'update' && event.sealed !== false))?.steps ?? 0);
+    let episodes = [];
+    let updates = [];
+    for (const event of events) {
+      if (event.event === 'start') {
+        episodes = episodes.filter(row => row.steps <= event.steps);
+        updates = updates.filter(row => row.steps <= event.steps);
+      } else if (event.event === 'episode') episodes.push(event);
+      else if (event.event === 'update') updates.push(event);
+    }
+    if (attempt >= 0 && !start) {
+      episodes = episodes.filter(event => event.steps <= sealedSteps);
+      updates = updates.filter(event => event.steps <= sealedSteps);
+    }
     const paused = last?.event === 'paused';
     const evaluating = last?.event === 'evaluating';
     const complete = last?.event === 'complete';
     const running = processExists(job.pid);
+    const queueProblem = job.queued ? selectionError(job) : '';
     const phase = job.queued ? 'queued' : complete ? 'complete' : paused ? (running ? 'pausing' : 'paused') : !running ? 'failed'
       : evaluating ? 'evaluating' : existsSync(join(runDirectory(job.name), 'pause.request')) ? 'pausing' : 'running';
     const changes = [];
@@ -71,20 +97,20 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     return {
       ...job, ...selectionOf(job),
       progress: Math.min(job.fixedInterval ? Infinity : job.steps,
-        Math.max(0, (update?.steps ?? start?.steps ?? 0) - (start?.startSteps ?? 0))),
-      sealedSteps: events.findLast(event => event.event === 'paused' ||
-        (event.event === 'update' && event.sealed !== false))?.steps ?? 0,
+        Math.max(0, (update?.steps ?? start?.steps ?? sealedSteps) - (earlierStart?.startSteps ?? 0))),
+      sealedSteps,
       status: phase, recoverable: existsSync(join(runDirectory(job.name), 'checkpoint.zip')),
+      versionReady: currentVersion(job), queueProblem,
       stepsPerSecond: metrics?.stepsPerSecond, sessionSeconds: metrics?.sessionSeconds,
-      episodes: events.filter(event => event.event === 'episode').slice(-120),
-      bestEpisode: events.filter(event => event.event === 'episode' && event.outcome === 'finished')
+      episodes: episodes.slice(-120),
+      bestEpisode: episodes.filter(event => event.outcome === 'finished')
         .reduce((best, race) => !best || race.timeMs < best.timeMs ? race : best, null),
       periodic: events.filter(event => event.event === 'periodic').slice(-120),
       demonstration: events.findLast(event => event.event === 'demonstration'),
       stopReason: complete ? last.reason : undefined,
-      updates: events.filter(event => event.event === 'update').slice(-120),
+      updates: updates.slice(-120),
       changes,
-      error: phase === 'failed' ? messages.slice(-24).join('\n') || '训练进程提前结束。' : '',
+      error: phase === 'failed' ? messages.slice(-24).join('\n') || '训练进程提前结束。' : queueProblem,
     };
   }
 
@@ -102,6 +128,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
   }
 
   function launch(job, continued) {
+    const reason = selectionError(job);
+    if (reason) throw conflict(reason);
     const directory = runDirectory(job.name);
     const args = ['-u', join(root, 'training', 'train.py'), '--output', directory, '--cores', String(job.cores)];
     args.push('--learning-rate', String(job.learningRate));
@@ -159,7 +187,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     advance() {
       const all = list();
       if (all.some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) return;
-      const queued = all.filter(job => job.queued).sort((a, b) => a.groupOrder - b.groupOrder)[0];
+      const queued = all.filter(job => job.queued && !job.queueProblem).sort((a, b) => a.groupOrder - b.groupOrder)[0];
       if (queued && !all.some(job => job.group === queued.group && job.status === 'paused')) {
         launch(JSON.parse(readFileSync(jobFile(queued.name), 'utf8')), false);
       }
@@ -207,7 +235,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
         }
       }
       idle();
-      if (list().some(job => job.queued)) throw conflict('已有多种子任务待执行。');
+      if (list().some(job => job.queued && currentVersion(job))) throw conflict('已有多种子任务待执行。');
       const name = requestedName ?? new Date().toISOString().replace(/[-:.TZ]/g, '') + '-' + randomUUID().slice(0, 8);
       const job = { name, ...selection, steps, seed: seeds[0], learningRate, resume, cores, qualification, policyMode, settings, fixedInterval };
       if (seeds.length > 1) {

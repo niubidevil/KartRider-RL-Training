@@ -25,7 +25,7 @@ def read_member(archive, name):
 
 
 def export_model(source, destination):
-    with ZipFile(source) as archive:
+    with ZipFile(BytesIO(source.read_bytes())) as archive:
         state = json.loads(read_member(archive, "state.json"))
         if state["format"] == SHARED_FORMAT and set(archive.namelist()) == MEMBERS:
             params = {name: read_member(archive, name) for name in MEMBERS - {"state.json"}}

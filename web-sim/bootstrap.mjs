@@ -65,8 +65,8 @@ const server = createServer(async (request, response) => {
       if (request.headers['content-type'] !== 'application/json') return json(415, { error: '需要 JSON 请求。' });
       if (request.url === '/api/repair/start') {
         const report = await inspectEnvironment(root, python, port);
-        if (!report.checks.filter(row => ['KartSim 赛道', '仿真与推理依赖'].includes(row.name)).every(row => row.ready)) {
-          return json(409, { error: '请先准备 KartSim 资源和网页依赖。' });
+        if (!report.checks.find(row => row.name === '仿真与推理依赖')?.ready) {
+          return json(409, { error: '请先准备 KartSim 游戏端和网页依赖。' });
         }
         const state = await trainerState();
         if (state === 'occupied') return json(409, { error: `训练台端口 ${trainerPort} 已占用，请设置 PPKDC_PORT。` });

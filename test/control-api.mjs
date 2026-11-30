@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
 
@@ -15,29 +14,15 @@ if (process.env.PPKDC_TEST_TRAINING !== '1') {
 const port = Number(process.env.PPKDC_CONTROL_TEST_PORT ?? 8793);
 const base = 'http://127.0.0.1:' + port;
 const area = await mkdtemp(join('.runtime', 'control-test-'));
-const fake = createServer(async (request, response) => {
-  for await (const _chunk of request) {
-    // Drain the provider request before returning the delayed fixture.
-  }
-  await setTimeout(request.url === '/a' ? 3000 : 10);
-  response.setHeader('Content-Type', 'application/json');
-  response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({
-    learningRate: request.url === '/a' ? 0.0004 : 0.00025,
-    hypothesis: '检查较小学习率的完赛影响', evidence: '资格评估优先比较碰撞和完赛率',
-  }) } }] }));
-});
-fake.listen(0, '127.0.0.1');
-await once(fake, 'listening');
-const fixture = 'http://127.0.0.1:' + fake.address().port;
 await writeFile(join(area, 'providers.json'), JSON.stringify([
-  { id: 'api-a', model: 'fixture-a', endpoint: fixture + '/a' },
-  { id: 'api-b', model: 'fixture-b', endpoint: fixture + '/b' },
+  { id: 'api-a', model: 'fixture-a', endpoint: 'http://127.0.0.1:1/v1/chat/completions' },
 ]));
 
 let child;
 async function start() {
   child = spawn(process.execPath, ['web-sim/server.mjs'], {
-    env: { ...process.env, PPKDC_PORT: String(port), PPKDC_TUNING_DIR: area }, windowsHide: true,
+    env: { ...process.env, PPKDC_PORT: String(port), PPKDC_TUNING_DIR: resolve(area),
+      PPKDC_STATE_DIR: resolve(area, 'jobs'), PPKDC_RUNS_DIR: resolve(area, 'runs') }, windowsHide: true,
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   const lines = createInterface({ input: child.stdout });
@@ -115,26 +100,14 @@ try {
   assert.equal(completed.changes.at(-1).learningRate, 0.0002);
   console.log('网页 API 暂停、重启控制服务后续训及学习率变更通过。');
 
-  await request('/api/tuning/provider', { id: 'api-a' });
-  const old = request('/api/tuning/suggest', { steps: 256 });
-  await waitFor(async () => (await request('/api/tuning')).requesting);
-  await request('/api/tuning/provider', { id: 'api-b' });
-  const proposed = (await request('/api/tuning/suggest', { steps: 256 })).proposal;
-  assert.deepEqual(await old, { discarded: true });
-  assert.equal(proposed.provider, 'api-b');
-  await request('/api/tuning/approve', { id: proposed.id });
-  const pair = await waitFor(async () => {
-    const tuner = await request('/api/tuning');
-    return tuner.pairs.find(pair => pair.proposal.id === proposed.id && pair.done);
-  }, 240_000);
-  assert.equal(pair.failure, undefined);
-  const control = await task(pair.control);
-  const candidate = await task(pair.candidate);
-  assert.equal(control.status, 'complete');
-  assert.equal(candidate.status, 'complete');
-  for (const key of ['steps', 'seed', 'resume', 'qualification']) assert.equal(control[key], candidate[key]);
-  assert.notEqual(control.learningRate, candidate.learningRate);
-  console.log('两个替换提供方的迟到结果隔离通过，真实 PPO 对照实验完成。');
+  assert.ok((await request('/api/tuning')).providers.some(entry => entry.id === 'api-a'));
+  for (const action of ['provider', 'provider-check', 'suggest', 'approve', 'auto']) {
+    const response = await fetch(base + '/api/tuning/' + action, { method: 'POST',
+      headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).error, '该功能尚未开发完毕');
+  }
+  console.log('LLM 历史配置可查看，所有操作保持禁用。');
 
   const pkg = await request('/api/migration/export', {});
   const response = await fetch(base + pkg.url);
@@ -149,5 +122,4 @@ try {
   console.log('网页环境检测、迁移包导出和导入预检通过。');
 } finally {
   await stop();
-  fake.close();
 }

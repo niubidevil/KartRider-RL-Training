@@ -1,17 +1,30 @@
 export const recordFrameMs = 16;
 export const actionMasks = new Map([[0, 1], [1, 2], [2, 4], [3, 8], [4, 16], [5, 32], [8, 64]]);
 
-const limit = 1_800_000;
+// The terminal timeout is sampled at the end of a decision of up to 64 frames.
+const limit = 1_800_000 + 63 * recordFrameMs;
+export const pinnedGameRevision = 'b506105df7f7891520296afed2d97b8eb62cf06d';
 
 export function keyRecording(configuration, edges, outcome, durationMs) {
   return {
     format: 'ppkdc-key-edges-v1',
     configuration: { resourceVersion: 'p3553', speed: 7, personalNitro: true, garageParts: [], flyingPet: null,
-      startSlot: 0, gameRevision: 'b506105df7f7891520296afed2d97b8eb62cf06d', physicsFrameMs: recordFrameMs, ...configuration },
+      startSlot: 0, gameRevision: pinnedGameRevision, physicsFrameMs: recordFrameMs, ...configuration },
     actionIds: { 0: 'left', 1: 'right', 2: 'forward', 3: 'brake/reverse', 4: 'drift', 5: 'nitro', 8: 'instant' },
     columns: ['milliseconds_since_GO', 'DrivingAction', 'down_1_or_up_0'],
     outcome, durationMs, edges,
   };
+}
+
+export function checkRaceConfiguration(record, actual) {
+  const stored = record.configuration;
+  if (stored.track !== actual.track || stored.kart !== actual.kart) throw new Error('记录的图车与当前赛局不一致。');
+  if (stored.laps != null && stored.laps !== actual.laps) throw new Error('记录的目标圈数与当前赛制不一致。');
+  if (stored.raceMode != null && stored.raceMode !== actual.raceMode) throw new Error('记录的赛制与当前赛局不一致。');
+  if (stored.gameRevision != null && stored.gameRevision !== actual.gameRevision) throw new Error('请选择记录所用的游戏端版本。');
+  for (const key of ['trackHash', 'kartHash']) {
+    if (stored[key] && stored[key] !== actual[key]) throw new Error('记录的图车内容与本机安装资源不一致。');
+  }
 }
 
 export function validateRecording(record) {

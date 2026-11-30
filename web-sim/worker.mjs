@@ -1,15 +1,19 @@
 import { createInterface } from 'node:readline';
-import { requireSelection } from './race-catalog.mjs';
+import { requireSelection, vehicleById } from './race-catalog.mjs';
 import { prepareTrackRuntime } from './prepare-track-runtime.mjs';
+import { registerGameImports } from './game-version.mjs';
 
-const { track, kart } = requireSelection({
+const { track, kart, trackHash, kartHash, raceMode } = requireSelection({
   track: process.argv[2], kart: process.argv[3] === undefined ? undefined : Number(process.argv[3]),
 });
 await prepareTrackRuntime();
+registerGameImports();
 const [{ createRace }, { loadNodeRoad }] = await Promise.all([
   import('./kartsim.mjs'), import('./load-node.mjs'),
 ]);
 const settings = JSON.parse(process.argv[4] ?? '{}');
+const vehicle = vehicleById(kart);
+if (vehicle.custom) settings.vehicleData = { spec: vehicle.physics, visual: vehicle.visual, dimensions: vehicle.dimensions };
 const race = await createRace(await loadNodeRoad(track), kart, settings);
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
@@ -54,7 +58,7 @@ for await (const line of lines) {
     }
     const observation = message.full === true ? race.fullObservation() : race.observation(cruise);
     process.stdout.write(JSON.stringify({ state: race.state(), observation, telemetry: race.telemetry,
-      lapTarget: race.lapTarget, edges }) + '\n');
+      lapTarget: race.lapTarget, raceMode, trackHash, kartHash, edges }) + '\n');
   } catch (error) {
     process.stdout.write(JSON.stringify({ error: error.message }) + '\n');
   }

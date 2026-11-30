@@ -1,19 +1,28 @@
 import { open, readFile, stat } from 'node:fs/promises';
-import { inflateSync } from 'node:zlib';
 import { RhoReader } from '../.runtime/KartSim-main/client/src/codecs/rho.ts';
 import { Rho5Reader } from '../.runtime/KartSim-main/client/src/codecs/rho5.ts';
+import { scanRhoArchiveIndex } from '../.runtime/KartSim-main/client/src/codecs/rho-index-scan.ts';
+import { gameMirror } from './game-version.mjs';
+import { archiveInfo, assetIndex, assetsManifest, resourceFile } from './resource-state.mjs';
+import { hashFile } from './original-resources.mjs';
 
-export const mirror = new URL('../.runtime/KartSim-main/mirror/', import.meta.url);
+export const mirror = gameMirror;
 export const archiveFile = name => new URL('p3553/' + name, mirror);
-let index;
-export function readArchiveIndex() {
-  return index ??= readFile(new URL('__p3553/archive-index', mirror))
-    .then(data => JSON.parse(inflateSync(data)));
-}
+export const readArchiveIndex = async () => assetIndex();
+const verified = new Map();
 
-async function source(name) {
-  const path = archiveFile(name);
-  const { size } = await stat(path);
+async function source(name, path = archiveFile(name)) {
+  const { size, mtimeMs, ctimeMs } = await stat(path);
+  const expected = assetsManifest().get(name);
+  if (expected && path instanceof URL) {
+    const signature = `${size}/${mtimeMs}/${ctimeMs}`;
+    const key = path.href;
+    if (verified.get(key)?.signature !== signature) {
+      const matching = size === expected.size ? hashFile(path).then(hash => hash === expected.sha256) : Promise.resolve(false);
+      verified.set(key, { signature, matching });
+    }
+    if (!(await verified.get(key).matching)) throw new RangeError(name + ' 与当前游戏版本的资源校验不符，请重新安装。');
+  }
   return {
     name, size,
     arrayBuffer: async () => Uint8Array.from(await readFile(path)).buffer,
@@ -39,19 +48,23 @@ async function source(name) {
   };
 }
 
-const splitSources = new Map();
-export async function archiveReader(name) {
-  const archives = await readArchiveIndex();
-  const rho = archives.rho.find(entry => entry.name === name);
-  if (rho) return new RhoReader(await source(name), rho);
-  const rho5 = archives.rho5.find(entry => entry.name === name);
-  if (!rho5) throw new Error('资源索引中找不到 ' + name);
-  // Keep the reader local to this request so decoded track payloads are collectible.
-  if (!splitSources.has(name)) {
-    splitSources.set(name, Promise.all(rho5.parts.map(part => source(part.name))).catch(error => {
-      splitSources.delete(name);
-      throw error;
-    }));
+export async function archiveReader(name, wanted) {
+  if (name.startsWith('custom~')) {
+    const id = name.slice(7);
+    const entry = await source('track_' + id + '.rho', resourceFile('tracks', id, 'track.rho'));
+    const decoded = new RhoReader(entry, await scanRhoArchiveIndex(entry));
+    return {
+      files: decoded.files,
+      read: path => path === 'ppkdc-thumb.png' ? readFile(resourceFile('tracks', id, 'thumb.png')) : decoded.read(path),
+    };
   }
-  return new Rho5Reader(rho5, await splitSources.get(name));
+  const index = archiveInfo(name);
+  if (!index) throw new Error('资源索引中找不到 ' + name);
+  if (!index.parts) return new RhoReader(await source(index.name), index);
+  const names = wanted && new Set(wanted.map(path => path.toLowerCase()));
+  const files = names ? index.files.filter(file => names.has(file.path.toLowerCase())) : index.files;
+  const ids = new Set(files.map(file => file.partId));
+  const parts = index.parts.filter(part => ids.has(part.id));
+  const sources = await Promise.all(parts.map(part => source(part.name)));
+  return new Rho5Reader({ ...index, files, parts }, sources);
 }

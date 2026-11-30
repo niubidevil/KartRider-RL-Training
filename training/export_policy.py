@@ -24,7 +24,7 @@ class PolicyLogits(torch.nn.Module):
         return self.policy.action_net(actor)
 
 
-def export_policy(model, output, track=DEFAULT_TRACK, kart=DEFAULT_KART, settings=None):
+def export_policy(model, output, track=DEFAULT_TRACK, kart=DEFAULT_KART, settings=None, config=None):
     settings = validated(settings)
     wrapper = PolicyLogits(model.policy).eval()
     full = model.observation_space.shape == (12,)
@@ -45,6 +45,7 @@ def export_policy(model, output, track=DEFAULT_TRACK, kart=DEFAULT_KART, setting
         "ticksPerAction": settings['fullTicks' if full else 'speedTicks'],
         "settings": settings,
         "settingsVersion": 1,
+        **{key: config[key] for key in ("gameRevision", "trackHash", "kartHash", "raceMode", "laps") if config and key in config},
         **({"actions": list(FULL_ACTIONS) + ([mask | 64 for mask in FULL_ACTIONS] if settings['instant'] else [])}
            if full else {"offsets": list(OFFSETS)}),
         "probes": [{"input": values.tolist(), "logits": scores.tolist(),
@@ -80,7 +81,7 @@ def main():
     else:
         from checkpoint import read_checkpoint
         config = read_checkpoint(args.run / "checkpoint.zip")["config"]
-    export_policy(model, args.run, config.get("track", DEFAULT_TRACK), config.get("kart", DEFAULT_KART), config.get('settings'))
+    export_policy(model, args.run, config.get("track", DEFAULT_TRACK), config.get("kart", DEFAULT_KART), config.get('settings'), config)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,11 @@
 #game-scene { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: var(--surface); }
 #race-record { max-width: min(24rem, 80vw); }
 .notice { border-inline-start: .2rem solid var(--gold); padding: .55rem .8rem; }
+.resource-list { padding-inline-start: 0; list-style: none; }
+.resource-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem;
+  border-bottom: 1px solid var(--border); padding-block: .5rem; }
+#resources-content { display: grid; gap: .75rem; min-width: 0; }
+#resources-content select { max-width: min(100%, 30rem); }
 body { margin: 0; }
 a { color: inherit; }
 .bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 1.2rem; flex-wrap: wrap; padding: .65rem max(1.15rem, calc((100vw - 108rem) / 2)); border-bottom: 1px solid var(--border); background: var(--background); }

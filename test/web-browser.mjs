@@ -68,12 +68,10 @@ try {
     windowRequests += 1;
     return route.fulfill({ json: clients });
   });
-  await page.route('**/api/tuning/provider-check', route => {
-    const { id } = route.request().postDataJSON();
-    assert.ok(['fixture-provider', 'opencode-go-direct'].includes(id));
-    return route.fulfill({ json: id === 'fixture-provider' ? { id, model: 'fixture-model' }
-      : { id, model: 'glm-5.3-flash', reportedModel: 'glm-5.3-flash', billingSource: 'go' } });
-  });
+  async function visit(route) {
+    await page.evaluate(value => { location.hash = value; }, route);
+    await page.waitForFunction(value => document.documentElement.dataset.page === value, route);
+  }
   await page.goto(origin + '/web/');
   await page.waitForFunction(() => document.querySelector('#host-resources').textContent.includes('可用内存'));
   await page.waitForFunction(() => document.querySelector('#track-photo-catalog').naturalWidth > 0);
@@ -82,44 +80,30 @@ try {
   await page.locator('#record-editor button[value=save]').click();
   await page.waitForFunction(() => document.querySelector('#personal-best').textContent === '1:32.320');
   assert.equal(JSON.parse(await readFile(join(jobs, 'preferences', 'personal-times.json'), 'utf8')).village_R01, 92320);
+  await visit('settings');
   await page.locator('#theme-mode').selectOption('light');
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
   await page.locator('#theme-mode').selectOption('dark');
+  await visit('overview');
   await page.getByRole('button', { name: '运行中', exact: true }).click();
   await page.getByText('当前没有运行中的任务。', { exact: true }).waitFor();
   await page.getByRole('button', { name: '历史', exact: true }).click();
   await page.getByRole('button', { name: '查看任务 ' + task }).click();
+  await visit('training-manual');
   assert.equal(await page.locator('#task-list').inputValue(), task);
+  await visit('overview');
   await page.getByRole('button', { name: '全部', exact: true }).click();
+  await visit('training-manual');
   await page.locator('#task-list').selectOption(task);
   assert.equal(await page.locator('#step-rate').textContent(), '128.0 步/秒');
   assert.equal(await page.locator('#session-time').textContent(), '2.0 秒');
   assert.match(await page.locator('#job-parameters').textContent(), /种子 17/);
   assert.match(await page.locator('#change-log').textContent(), /学习率 0\.0002 · 累计第 256 步生效/);
-  await page.locator('#learning-rate-lock').check();
-  await page.getByText(/参数已锁定/).waitFor();
-  assert.equal((await (await page.request.get(origin + '/api/tuning')).json()).learningRateLocked, true);
-  await page.locator('#learning-rate-lock').uncheck();
-  await page.getByText(/未选择提供方/).waitFor();
-  await page.locator('#provider').selectOption('fixture-provider');
-  await page.locator('#check-provider').click();
-  await page.getByText(/fixture-model · 连接和提案格式通过/).waitFor();
-  const settings = page.locator('#provider-settings');
-  await settings.locator('[name=preset]').selectOption('opencode-go');
-  await settings.locator('[name=apiKey]').fill('browser-fixture-key');
-  await settings.getByRole('button', { name: '保存连接配置' }).click();
-  await page.getByText('已保存。可以验证连接。', { exact: true }).waitFor();
-  const providerState = await (await page.request.get(origin + '/api/tuning')).json();
-  const savedConfig = providerState.providers.find(({ id }) => id === 'opencode-go-direct');
-  assert.equal(savedConfig.model, 'glm-5.3-flash');
-  assert.equal(savedConfig.sessionKey, true);
-  assert.equal(await settings.locator('[name=apiKey]').inputValue(), '');
-  assert.ok(!JSON.stringify(providerState).includes('browser-fixture-key'));
-  await page.locator('#check-provider').click();
-  await page.getByText(/上游模型 glm-5\.3-flash · 计费来源 go/).waitFor();
-  await page.locator('#switch-provider').click();
-  await page.getByText(/opencode-go-direct · 剩余自动轮次 0/).waitFor();
-  console.log('提供方配置、临时密钥、模拟 Go 连接反馈和网页交接通过。');
+  await visit('training-llm');
+  await page.getByText('该功能尚未开发完毕', { exact: true }).waitFor();
+  await page.getByText(/fixture-model/).waitFor();
+  assert.equal((await page.request.post(origin + '/api/tuning/provider-check', { data: {} })).status(), 409);
+  await visit('live');
   await page.locator('#auto').waitFor();
   await page.waitForFunction(() => !document.querySelector('#auto').disabled, {}, { timeout: 30_000 });
   const browserTrace = await page.evaluate(async actions => {
@@ -168,6 +152,7 @@ try {
   assert.equal(windowRequests, 0, 'The web workflow must not probe Windows game windows.');
   console.log('网页与后台 ' + actions.length + ' 步逐拍 SHA-256 一致，完赛、重开和键盘驾驶通过。');
 
+  await visit('overview');
   const beforeTraining = await fetch(origin + '/api/status').then(response => response.json());
   if (beforeTraining.champion) {
     const champion = beforeTraining.runs.find(run => run.name === beforeTraining.champion.name);
@@ -187,7 +172,7 @@ try {
   await page.locator('#toggle-curves').click();
   const reviewedRun = beforeTraining.runs.find(run => run.slowerSections?.length);
   if (reviewedRun) {
-    const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: '现场跑 ' + reviewedRun.name, exact: true }) });
+    const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: '俯视跑 ' + reviewedRun.name, exact: true }) });
     await row.getByText('失败与较慢赛段', { exact: true }).click();
     await row.getByText(/未完赛 \d+ · 超时 \d+ · 停滞 \d+/).waitFor();
     const first = reviewedRun.slowerSections[0];
@@ -196,7 +181,7 @@ try {
   }
   const savedPolicy = beforeTraining.runs.find(run => run.hasPolicy && run.candidate.every(result => result.outcome === 'finished'));
   if (savedPolicy) {
-    await page.getByRole('button', { name: '现场跑 ' + savedPolicy.name }).click();
+    await page.getByRole('button', { name: '俯视跑 ' + savedPolicy.name }).click();
     await page.waitForFunction(() => /PPO 已完赛|模型运行失败/.test(document.querySelector('#race-status').textContent),
       {}, { timeout: 35_000 });
     const expected = savedPolicy.candidate.find(result => result.cruise === 150);
@@ -209,6 +194,7 @@ try {
     console.log('ONNX 输出探针与 PyTorch 一致，浏览器现场完赛与后台评估用时一致。');
   }
 
+  await visit('settings');
   await page.locator('#doctor').click();
   await page.getByText('可选 · KartSim 原版 3D 资源', { exact: true }).waitFor();
   await page.waitForFunction(() => document.querySelector('#environment-checks').textContent.includes('CPU 训练可用')
@@ -222,6 +208,7 @@ try {
   const catalog = await page.request.get(origin + '/api/catalog').then(response => response.json());
   const unavailable = catalog.tracks.find(track => track.reason);
   assert.ok(catalog.tracks.length > 500 && catalog.vehicles.length > 100);
+  await visit('overview');
   const picker = page.locator('#course-picker');
   if (await picker.getAttribute('open') === null) await picker.locator('summary').click();
   await page.locator('#course-filter').selectOption('unavailable');
@@ -232,6 +219,7 @@ try {
   assert.equal(extended.extended, true);
   await page.locator('#course-search').fill(extended.id);
   await picker.locator('button[data-track="abyss_I02"]').click();
+  await visit('live');
   await page.waitForFunction(() => !document.querySelector('#auto').disabled);
   const runtimeRace = await createRace(await loadNodeRoad(extended.id));
   const runtimeActions = [];
@@ -264,14 +252,17 @@ try {
   await page.getByText('已完赛，模拟用时 199.520 秒。', { exact: true }).waitFor({ timeout: 35_000 });
   assert.equal(await page.locator('#lap').textContent(), '3 / 3');
   console.log('扩展赛道移动道路、障碍和事件运行时通过三圈逐拍网页对照。');
+  await visit('overview');
   await page.locator('#course-search').fill('village_F01');
   await picker.locator('button[data-track="village_F01"]').click();
-  await page.waitForFunction(() => !document.querySelector('#auto').disabled);
   assert.match(await page.locator('#catalog-course-spec').textContent(), /独立计时练习/);
+  await visit('live');
+  await page.waitForFunction(() => !document.querySelector('#auto').disabled);
   await page.locator('#auto').click();
   await page.getByText('已完赛，模拟用时 31.360 秒。', { exact: true }).waitFor({ timeout: 35_000 });
   assert.equal(await page.locator('#lap').textContent(), '1 / 1');
   console.log('夺旗场地的原版独立循环道路可选择，网页单圈成绩与后台一致。');
+  await visit('overview');
   await page.locator('#course-search').fill('china_R11');
   await picker.locator('button[data-track="china_R11"]').click();
   await page.locator('#kart-search').fill('1466');
@@ -289,36 +280,30 @@ try {
   });
   assert.equal(cross.status(), 400);
   if (savedPolicy) assert.match((await cross.json()).error, /来源模型必须/);
+  await visit('live');
   await page.locator('#auto').click();
   await page.waitForFunction(() => document.querySelector('#race-status').textContent.includes('243.248 秒'), {},
     { timeout: 35_000 });
   assert.equal(await page.locator('#lap').textContent(), '1 / 1');
   await page.reload();
   await page.waitForFunction(() => !document.querySelector('#auto').disabled);
+  await visit('overview');
   assert.match(await page.locator('#selected-race-spec').textContent(), /游侠 V1.*1 圈/);
   const selectedStatus = await page.request.get(origin + '/api/status?track=china_R11&kart=1466').then(response => response.json());
   const alternatePolicy = selectedStatus.runs.find(run => run.hasPolicy && run.candidate.some(row => row.cruise === 150));
   if (alternatePolicy) {
-    await page.getByRole('button', { name: '现场跑 ' + alternatePolicy.name }).click();
+    await page.getByRole('button', { name: '俯视跑 ' + alternatePolicy.name }).click();
     const result = alternatePolicy.candidate.find(row => row.cruise === 150);
     const outcome = { finished: '已完赛', stalled: '跑测停滞', timeout: '跑测已超时' }[result.outcome];
     await page.getByText('PPO ' + outcome + '，模拟用时 ' + (result.timeMs / 1000).toFixed(3) + ' 秒。', { exact: true })
       .waitFor({ timeout: 35_000 });
     console.log('非默认模型的浏览器推理结局和计时与后台评估一致。');
   }
-  await page.locator('#demo-preset').click();
-  await page.waitForFunction(() => !document.querySelector('#reference-replay').disabled);
-  assert.equal(await page.locator('#kart-select').inputValue(), '1587');
-  await page.locator('#training-settings details').filter({ hasText: '驾驶协议' }).locator('summary').click();
-  assert.equal(await page.locator('[name=engineGrade]').inputValue(), '9');
-  assert.equal(await page.locator('[name=fullTicks]').inputValue(), '1');
-  await page.locator('#reference-replay').click();
-  await page.getByText(/参考按键 · 当前仿真未完赛/).waitFor();
-  assert.equal(await page.locator('#replay').getAttribute('open'), '');
-  console.log('个人记录、主题、曲线、按键导出和复播，以及疾影参考预设通过。');
+  console.log('个人记录、主题、曲线、按键导出和复播通过。');
   assert.deepEqual(errors, []);
   console.log('多赛道检索、禁用原因、DataPack3 单圈完赛、车型切换、跨组合模型拒绝及重载恢复通过。');
   if (process.env.PPKDC_TEST_LIVE_UI === '1') {
+    await visit('settings');
     await page.locator('#detect-live').click();
     await page.getByText('已自动识别游戏窗口。', { exact: true }).waitFor();
     assert.match(await page.locator('#live-clients').textContent(), /KartRider\.exe · 1280 × 720/);
@@ -334,6 +319,7 @@ try {
     assert.equal(await page.locator('#live-choice').isVisible(), false);
   }
   if (process.env.PPKDC_TEST_TRAINING === '1') {
+    await visit('training-manual');
     const selection = { track: 'china_R11', kart: 1466 };
     const query = '?' + new URLSearchParams(selection);
     await page.locator('#training [name=steps]').fill('256');

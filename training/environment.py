@@ -11,7 +11,8 @@ import numpy as np
 from settings import DEFAULTS, validated
 
 ROOT = Path(__file__).resolve().parents[1]
-CLIENT = ROOT / ".runtime" / "KartSim-main" / "client"
+CLIENT = Path(os.environ.get("PPKDC_GAME_ROOT", ROOT / ".runtime" / "KartSim-main")) / "client"
+GAME_REVISION = os.environ.get("PPKDC_GAME_REVISION", "b506105df7f7891520296afed2d97b8eb62cf06d")
 DEFAULT_TRACK = "village_R01"
 DEFAULT_KART = 373
 OFFSETS = (-15, 0, 12, 25, 40)
@@ -50,6 +51,7 @@ class KartSimEnvironment(gym.Env):
                 str(ROOT / "web-sim/worker.mjs"), track, str(kart), json.dumps(self.settings),
             ],
             cwd=ROOT,
+            env={**os.environ, "PPKDC_GAME_REVISION": GAME_REVISION},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             encoding="utf-8",
@@ -73,10 +75,18 @@ class KartSimEnvironment(gym.Env):
             raise RuntimeError(frame["error"])
         return frame
 
+    def read_identity(self, frame=None):
+        if frame is None:
+            frame = self.request_frame("reset")
+        self.lap_target = frame["lapTarget"]
+        self.race_mode = frame["raceMode"]
+        self.track_hash = frame["trackHash"]
+        self.kart_hash = frame["kartHash"]
+
     def _request(self, operation, **inputs):
         frame = self.request_frame(operation, **inputs, capture=self.capture)
         self.state = frame["state"]
-        self.lap_target = frame.get("lapTarget", 2)
+        self.read_identity(frame)
         self.telemetry = frame['telemetry']
         if self.capture:
             self.edges.extend(frame.get('edges', []))

@@ -9,13 +9,14 @@ import os
 from pathlib import Path
 import random
 from tempfile import NamedTemporaryFile
+from time import sleep
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 from stable_baselines3 import PPO, __version__ as sb3_version
 import torch
 
-from environment import DEFAULT_KART, DEFAULT_TRACK, ROOT
+from environment import DEFAULT_KART, DEFAULT_TRACK, GAME_REVISION, ROOT
 
 FORMAT = 1
 PREVIOUS_SPEED_PROTOCOL = "ba33adc0e96cdf3dfd3a9bf2b42bb22d5395a08fef1eecff45d6d1e345c3c7fe"
@@ -94,7 +95,14 @@ def save_checkpoint(path, model, environment, config):
             temporary.unlink(missing_ok=True)
             raise
     try:
-        temporary.replace(path)
+        for attempt in range(20):
+            try:
+                temporary.replace(path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 19:
+                    raise
+                sleep(0.025)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -128,6 +136,10 @@ def restore_checkpoint(path, vector_env, environment):
         else:
             model = PPO.load(BytesIO(archive.read("policy.zip")), env=vector_env, device="cpu", force_reset=False)
     observation = environment.restore(metadata["environment"])
+    c = metadata["config"]
+    for key, actual in (("gameRevision", GAME_REVISION), ("trackHash", environment.track_hash), ("kartHash", environment.kart_hash)):
+        if c.get(key, actual) != actual:
+            raise ValueError("Checkpoint game version or installed track/vehicle content differs.")
     if metadata["format"] == SHARED_FORMAT:
         model._last_obs = observation[np.newaxis]
     if model.num_timesteps != metadata["steps"] or not np.array_equal(model._last_obs[0], observation):
@@ -150,8 +162,47 @@ def restore_shared_policy(archive, metadata, vector_env):
     params = {}
     for name in ("policy", "policy.optimizer"):
         params[name] = torch.load(BytesIO(archive.read(name + ".pth")), weights_only=True, map_location="cpu")
+    expected = policy.policy.state_dict()
+    weights = params["policy"]
+    if weights.keys() != expected.keys() or any(
+        not valid_tensor(weights[name], tensor.shape, tensor.dtype) for name, tensor in expected.items()
+    ):
+        raise ValueError("Model weights have invalid keys, shape, type or values.")
+    validate_adam(params["policy.optimizer"], policy.policy.optimizer)
     policy.set_parameters(params, exact_match=True, device="cpu")
     policy.num_timesteps = metadata["steps"]
     policy._n_updates = metadata["updates"]
     policy._last_episode_starts = np.asarray(metadata["episodeStarts"], dtype=bool)
     return policy
+
+
+def valid_tensor(value, shape, dtype):
+    return (isinstance(value, torch.Tensor) and value.shape == shape and value.dtype == dtype and
+            bool(torch.isfinite(value).all()))
+
+
+def validate_adam(saved, optimizer):
+    groups = saved["param_groups"]
+    current = optimizer.param_groups
+    if len(groups) != len(current) or any(len(a["params"]) != len(b["params"]) for a, b in zip(groups, current)):
+        raise ValueError("Incompatible optimizer parameter groups.")
+    states = saved["state"]
+    ids = [param for group in groups for param in group["params"]]
+    if len(ids) != len(set(ids)) or not set(states).issubset(ids):
+        raise ValueError("Invalid optimizer parameter identifiers.")
+    for saved_group, target_group in zip(groups, current):
+        for key in target_group.keys() - {"params", "lr", "initial_lr"}:
+            if saved_group.get(key) != target_group[key]:
+                raise ValueError(f"Incompatible optimizer option {key}.")
+        for param_id, param in zip(saved_group["params"], target_group["params"]):
+            if param_id not in states:
+                continue
+            state = states[param_id]
+            moment_keys = {"exp_avg", "exp_avg_sq"}
+            if target_group["amsgrad"]:
+                moment_keys.add("max_exp_avg_sq")
+            step = state.get("step")
+            if (set(state) != moment_keys | {"step"} or not isinstance(step, torch.Tensor) or step.ndim != 0 or
+                    not bool(torch.isfinite(step).all()) or step.item() < 0 or
+                    any(not valid_tensor(state[key], param.shape, param.dtype) for key in moment_keys)):
+                raise ValueError("Invalid optimizer state tensors.")

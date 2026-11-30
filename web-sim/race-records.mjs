@@ -1,11 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { keyRecording, validateRecording } from './recording-format.mjs';
-import { trackById } from './race-catalog.mjs';
 
 const runName = '[a-z0-9][a-z0-9_-]{0,100}';
-const local = new RegExp('^local~(' + runName + ')~((?:train|probe)-[0-9]{12}|eval-[0-9]{3})$', 'i');
+const local = new RegExp('^local~(' + runName + ')~((?:train|probe)-[0-9]{12}|(?:eval|baseline)-[0-9]{3})$', 'i');
 const legacy = new RegExp('^legacy~(' + runName + ')~([0-9]{1,3})$', 'i');
 const imported = /^import~([a-f0-9]{64})$/;
 const isRun = new RegExp('^' + runName + '$', 'i');
@@ -27,33 +26,38 @@ export function normalizeRaceRecord(input, stage = 'import') {
   const duration = validateRecording(input);
   const c = input.configuration;
   if (!/^[a-z0-9_-]{1,95}$/i.test(c.track) || c.kart < 1 ||
-      (c.gameRevision !== undefined && !/^[a-f0-9]{40}$/i.test(c.gameRevision)) ||
-      (c.laps !== undefined && (!Number.isInteger(c.laps) || c.laps < 1 || c.laps > 99))) {
+      (c.gameRevision != null && !/^[a-f0-9]{40}$/i.test(c.gameRevision)) ||
+      (c.laps != null && (!Number.isInteger(c.laps) || c.laps < 1 || c.laps > 99)) ||
+      (c.raceMode != null && !/^[a-z0-9_-]{1,60}$/i.test(c.raceMode))) {
     throw new TypeError('图车、游戏版本或圈数无效。');
   }
   const configuration = {
     track: c.track, kart: c.kart, engineGrade: c.engineGrade, physicsFrameMs: c.physicsFrameMs,
-    laps: c.laps ?? trackById(c.track)?.laps, gameRevision: c.gameRevision,
+    laps: c.laps ?? null, gameRevision: c.gameRevision ?? null, raceMode: c.raceMode ?? null,
+    ...Object.fromEntries(['trackHash', 'kartHash'].filter(key => /^[a-f0-9]{64}$/.test(c[key] ?? ''))
+      .map(key => [key, c[key]])),
     ...(Number.isFinite(c.controlMs) ? { controlMs: c.controlMs } : {}),
     ...(Number.isFinite(c.cruise) ? { cruise: c.cruise } : {}),
     ...(typeof c.startBoost === 'boolean' ? { startBoost: c.startBoost } : {}),
     ...(typeof c.nitroInventory === 'boolean' ? { nitroInventory: c.nitroInventory } : {}),
     ...(typeof c.assetName === 'string' ? { assetName: c.assetName.slice(0, 100) } : {}),
   };
-  if (configuration.gameRevision === undefined) delete configuration.gameRevision;
   const outcome = input.outcome ?? 'unverified';
   if (!['finished', 'stalled', 'timeout', 'incomplete', 'unverified'].includes(outcome)) {
     throw new TypeError('单局结束状态无效。');
   }
   return {
     ...keyRecording(configuration, input.edges, outcome, duration),
-    stage: ['training', 'evaluation', 'practice'].includes(input.stage) ? input.stage : stage,
+    stage: ['training', 'evaluation', 'practice', 'baseline'].includes(input.stage) ? input.stage : stage,
     ...(Number.isSafeInteger(input.steps) && input.steps >= 0 ? { steps: input.steps } : {}),
     ...(Number.isSafeInteger(input.crashes) && input.crashes >= 0 ? { crashes: input.crashes } : {}),
+    ...(Number.isSafeInteger(input.completedLaps) && input.completedLaps >= 0 ? { completedLaps: input.completedLaps } : {}),
+    ...(Number.isSafeInteger(input.section) && input.section >= 0 ? { section: input.section } : {}),
   };
 }
 
 export function raceRecords(runs, uploads, reference) {
+  let importedResults;
   async function record(id) {
     if (id === 'reference') return normalizeRaceRecord(await read(reference), 'reference');
     const file = local.exec(id);
@@ -96,7 +100,8 @@ export function raceRecords(runs, uploads, reference) {
         id: 'import~' + item.name.slice(0, -5), updated: (await stat(join(uploads, item.name))).mtimeMs,
       })));
       items.sort((a, b) => b.updated - a.updated);
-      candidates.unshift({ id: 'reference' }, ...items);
+      if (await access(reference).then(() => true, () => false)) items.unshift({ id: 'reference' });
+      candidates.unshift(...items);
     }
     const size = 100;
     const rows = await Promise.all(candidates.slice(offset, offset + size).map(async entry => {
@@ -134,7 +139,18 @@ export function raceRecords(runs, uploads, reference) {
       }
       saved.push('import~' + hash);
     }
+    importedResults = undefined;
     return saved;
   }
-  return { record, list, save };
+
+  async function importedFinishes() {
+    if (!importedResults) importedResults = (await Promise.all((await entries(uploads)).map(async item => {
+      if (!item.isFile() || !/^[a-f0-9]{64}\.json$/.test(item.name)) return null;
+      const id = 'import~' + item.name.slice(0, -5);
+      const result = await record(id).catch(() => null);
+      return result?.outcome === 'finished' ? { id, configuration: result.configuration, timeMs: result.durationMs } : null;
+    }))).filter(Boolean);
+    return importedResults;
+  }
+  return { record, list, save, importedFinishes };
 }

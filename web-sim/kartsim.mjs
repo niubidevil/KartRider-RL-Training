@@ -55,6 +55,7 @@ export function decodeTrack(bytes, selection = { id: trackId, laps: lapTarget })
       .includes(movableObjectType(object))));
   const road = YW({ ...model, root: { ...model.root, trackObjects: objects } }, timeAttack, {
     forceReverse: selection.reverse || /_rvs$/i.test(selection.id),
+    ...(selection.roadExtent ? { roadExtent: selection.roadExtent } : {}),
   });
   if (road.roadIssues.length) throw new Error('道路材质尚未接入 · ' + road.roadIssues[0].reason);
   if (road.deferredRoadTriangles.length) throw new Error('动态路面或延迟碰撞尚未接入');
@@ -76,7 +77,7 @@ export async function decodeSelectedTrack(bytes, selection) {
 }
 
 export async function createRace(road, vehicle = kartId, settings) {
-  const runtime = await road.createScene?.();
+  const runtime = await road.createScene?.(settings?.renderTrack);
   try {
     return new Race(road, vehicle, runtime, settings);
   } catch (error) {
@@ -92,8 +93,11 @@ export class Race {
     this.road = road;
     this.runtime = scene;
     if (!scene) this.track = new _L(road, new Group());
-    this.lapTarget = road.lapTarget ?? lapTarget;
-    this.vehicleSpec = bundledVehicleSpecCatalog().lookup(vehicle, speedType).spec;
+    if (!Number.isInteger(road.lapTarget) || road.lapTarget < 1) throw new RangeError('赛道缺少有效的比赛圈数。');
+    this.lapTarget = road.lapTarget;
+    this.vehicleSpec = settings.vehicleData?.spec ?? bundledVehicleSpecCatalog().lookup(vehicle, speedType).spec;
+    this.dimensions = settings.vehicleData?.dimensions ?? dimensions;
+    this.visual = settings.vehicleData?.visual ?? visual;
     this.engineGrade = settings.engineGrade ?? engineGrade;
     this.startBoost = settings.startBoost === true;
     this.nitroInventory = settings.nitroInventory === true;
@@ -109,7 +113,7 @@ export class Race {
       this.track = new _L({ ...this.road, ...createObjects() }, scene?.object ?? new Group(), scene);
       this.warp = new WarpNextController();
     }
-    this.kart = new AL(vehiclePhysicsParameters(this.vehicleSpec, visual, this.engineGrade), dimensions);
+    this.kart = new AL(vehiclePhysicsParameters(this.vehicleSpec, this.visual, this.engineGrade), this.dimensions);
     this.input = new DrivingInputAccumulator();
     this.pressed = 0;
     this.ticks = 0;

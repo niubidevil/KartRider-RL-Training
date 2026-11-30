@@ -126,13 +126,22 @@
           <label>导入单局 JSON<input type="file" id="record-import" accept=".json,application/json"></label>
         </div>
         <div class="actions">
-          <button type="button" id="play-3d" class="primary" disabled>复核按键（2D）</button>
+          <button type="button" id="play-3d" class="primary" disabled>实时观看</button>
+          <button type="button" id="review-2d" disabled>复核走线（2D）</button>
           <a id="record-export" class="action-link" download hidden>导出这一局</a>
           <button type="button" id="records-prev" disabled>上一页</button>
           <button type="button" id="records-next" disabled>下一页</button>
           <small id="record-count" aria-live="polite"></small>
         </div>
         <p id="scene-status" role="status">选择一局以查看记录。</p>
+        <div class="actions">
+          <button type="button" id="pause-3d" disabled>暂停</button>
+          <button type="button" id="stop-3d" disabled>停止</button>
+          <button type="button" id="save-live-record" hidden>保存本局记录</button>
+        </div>
+        <p id="scene-playback-status" role="status"></p>
+        <p id="scene-run-readout"></p>
+        <canvas id="game-scene" width="960" height="540" aria-label="KartSim 实时赛程画面" hidden></canvas>
       </section>
       <section data-page="live" class="panel" id="race-panel" hidden aria-labelledby="track-heading">
         <div class="section-heading"><h2 id="track-heading">走线回放与跑测</h2><small>网页仿真计时</small></div>

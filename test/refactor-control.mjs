@@ -81,20 +81,64 @@ async function browserPages() {
   }
 }
 
+async function browserModel(run) {
+  const modulePath = process.env.PPKDC_PLAYWRIGHT_ROOT;
+  if (!modulePath) return;
+  const { chromium } = createRequire(import.meta.url)(modulePath);
+  const browser = await chromium.launch({
+    executablePath: process.env.PPKDC_BROWSER ?? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    headless: true, args: ['--disable-background-networking', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+  });
+  try {
+    const page = await browser.newPage();
+    await page.goto(origin + '/web/#overview');
+    await page.getByRole('button', { name: '实机跑（3D） ' + run, exact: true }).click();
+    const feedback = page.locator('#scene-playback-status');
+    const canvas = page.locator('#game-scene');
+    await page.waitForFunction(() => Number(document.querySelector('#game-scene').dataset.kartDraws) > 0 ||
+      document.querySelector('#scene-playback-status').textContent.startsWith('无法播放'));
+    assert.ok(Number(await canvas.getAttribute('data-kart-draws')) > 0, await feedback.textContent());
+    const pause = page.locator('#pause-3d');
+    await pause.click();
+    const frozen = await page.locator('#scene-run-readout').textContent();
+    await setTimeout(400);
+    assert.equal(await page.locator('#scene-run-readout').textContent(), frozen);
+    await pause.click();
+    await page.waitForFunction(() => document.querySelector('#game-scene').dataset.result ||
+      document.querySelector('#scene-playback-status').textContent.startsWith('无法播放'), {}, { timeout: 50_000 });
+    const value = await canvas.getAttribute('data-result');
+    assert.ok(value, await feedback.textContent());
+    assert.ok(JSON.parse(value).elapsedMs > 0);
+    await page.getByRole('button', { name: '保存本局记录' }).click();
+    await page.getByText('本局已保存。', { exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector('#race-record').value.startsWith('import~'));
+    const saved = await page.locator('#race-record').inputValue();
+    assert.match(saved, /^import~/);
+    assert.ok((await api('/api/records/' + saved)).edges.length > 0);
+  } finally {
+    await browser.close();
+  }
+}
+
 try {
   await Promise.race([once(server.stdout, 'data'), once(server, 'exit').then(() => assert.fail('Server exited.'))]);
   await browserPages();
   for (const route of ['provider-config', 'provider-check', 'suggest', 'approve', 'auto', 'learning-rate-lock']) {
     assert.match((await api('/api/tuning/' + route, {}, 409)).error, /该功能尚未开发完毕/);
   }
-  const source = await api('/api/records/reference');
-  assert.equal(source.durationMs, 92_320);
-  assert.equal(source.configuration.laps, 2);
+  const catalog = await api('/api/catalog');
+  const track = catalog.tracks.find(row => row.id === 'village_R01');
+  const source = { format: 'ppkdc-key-edges-v1', configuration: {
+    ...track, track: track.id, kart: 373, engineGrade: 5, physicsFrameMs: 16, speed: 7,
+    startSlot: 0, resourceVersion: 'p3553', personalNitro: true,
+  }, edges: [[0, 2, 1]], outcome: 'timeout', durationMs: 1_800_192 };
   const { ids } = await api('/api/records', source, 201);
   assert.deepEqual((await api('/api/records', source, 201)).ids, ids);
   const imported = await api('/api/records/' + ids[0]);
   assert.deepEqual(imported.edges, source.edges);
   assert.equal(imported.configuration.kart, source.configuration.kart);
+  assert.equal(imported.configuration.laps, track.laps);
+  assert.equal(imported.durationMs, source.durationMs);
   const invalid = { ...source, edges: [[1, 2, 1]] };
   await api('/api/records', [source, invalid], 400);
   assert.equal((await api('/api/records/%2e%2e~bad', undefined, 404)).error, '找不到该局记录。');
@@ -107,6 +151,11 @@ try {
     return observed?.progress >= 192 && observed.sealedSteps >= 128 && observed;
   });
   assert.equal(active.status, 'running');
+  await api('/api/resources/tracks/disable', { id: 'village_R01' }, 409);
+  await api('/api/resources/vehicles/disable', { id: 373 }, 409);
+  const runningModel = await fetch(origin + '/api/models/' + name);
+  assert.equal(runningModel.status, 200);
+  assert.ok((await runningModel.arrayBuffer()).byteLength > 0);
   const records = await api('/api/records?run=' + name);
   assert.ok(records.rows.length > 0, 'Each completed training episode has a record.');
   const actual = await api('/api/records/' + records.rows[0].id);
@@ -142,6 +191,10 @@ try {
   await waitFor(async () => (await job())?.progress > importedJob.progress);
   await api('/api/training/' + name + '/pause', {}, 202);
   await waitFor(async () => (await job())?.status === 'paused');
+  name = undefined;
+  name = (await api('/api/training', create, 202)).name;
+  await waitFor(async () => (await job())?.status === 'complete');
+  await browserModel(name);
   name = undefined;
   console.log('LLM read-only, one-game round trip, fixed checkpoint interval and imported model resume passed.');
 } finally {

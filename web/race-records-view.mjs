@@ -7,6 +7,7 @@ export function initializeRaceRecords() {
   const file = get('record-import');
   const status = get('scene-status');
   const action = get('play-3d');
+  const analysis = get('review-2d');
   const download = get('record-export');
   const labels = { finished: '完赛', stalled: '停滞', timeout: '超时', incomplete: '未完赛', unverified: '来源成绩' };
   let offset = 0;
@@ -17,6 +18,7 @@ export function initializeRaceRecords() {
   function showSelection() {
     const row = records.find(item => item.id === select.value);
     action.disabled = !row || Boolean(row.error);
+    analysis.disabled = action.disabled;
     download.hidden = action.disabled;
     if (!row) return;
     status.textContent = row.error ?? selectionTitle(row.configuration) + ' · ' +
@@ -32,6 +34,11 @@ export function initializeRaceRecords() {
       const result = await (await request('/api/records?' + query)).json();
       if (serial !== stamp) return;
       records = result.rows;
+      if (keep && !records.some(row => row.id === keep)) {
+        const data = await (await request('/api/records/' + keep)).json();
+        if (serial !== stamp) return;
+        records = [{ ...data, id: keep, run: activeRun }, ...records];
+      }
       select.replaceChildren(new Option(records.length ? '选择一局' : '暂无记录', ''), ...records.map(row =>
         new Option(row.error ? '无法读取 · ' + row.id : (row.run ?? (row.stage === 'reference' ? '参考文件' : '分享记录')) +
           ' · ' + selectionTitle(row.configuration) + ' · ' + clock(row.durationMs), row.id)));
@@ -68,11 +75,17 @@ export function initializeRaceRecords() {
       file.value = '';
     }
   });
-  action.addEventListener('click', async () => {
+  async function play(in3d) {
     const wanted = select.value;
     action.disabled = true;
+    analysis.disabled = true;
     try {
       const data = await (await request('/api/records/' + wanted)).json();
+      if (select.value !== wanted) return;
+      if (in3d) {
+        dispatchEvent(new CustomEvent('ppkdc-live-record', { detail: data }));
+        return;
+      }
       await selectRace(data.configuration);
       if (select.value !== wanted) return;
       if (!reviewRecord) throw new Error('赛道未加载。');
@@ -83,15 +96,18 @@ export function initializeRaceRecords() {
       status.textContent = error.message;
     } finally {
       action.disabled = !select.value;
+      analysis.disabled = action.disabled;
     }
-  });
+  }
+  action.addEventListener('click', () => void play(true));
+  analysis.addEventListener('click', () => void play(false));
   addEventListener('ppkdc-page', event => {
     if (event.detail === 'live' && !records.length) void load();
   });
   addEventListener('ppkdc-record-run', event => {
-    activeRun = event.detail;
+    activeRun = event.detail.run ?? event.detail;
     offset = 0;
     location.hash = 'live';
-    void load('');
+    void load(event.detail.id ?? '');
   });
 }

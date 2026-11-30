@@ -125,7 +125,7 @@ export function decodeRuntimeTrack(bytes, selection, rules = {}) {
       railCaptureDistance: rules.railCaptureDistance } : {}), hazards: hazards.length ? hazardRules : undefined, trackId: selection.id,
     resourceVersion: 'p3553', lapTarget: selection.laps, practiceRoad, practiceLane: practiceLanes[selection.id],
     movingRoadTriangles, roadIssues: [], deferredRoadTriangles: [], runtimeIssues: [], extended: true,
-    async createScene() {
+    async createScene(renderTrack) {
       const obstacles = [];
       const events = [];
       const offsets = new Map();
@@ -161,27 +161,36 @@ export function decodeRuntimeTrack(bytes, selection, rules = {}) {
           throw new Error(`对象 ${object.name} · 缺少单人竞速行为 ${type}。`);
         }
       }
-      const { root, nodes } = movingRoadScene(model.root.scene, movingRoadTriangles);
-      const rootPoseOverrides = new Map();
-      const roots = root ? [root] : [];
-      for (const [node, pose] of offsets) {
-        const projected = collisionSceneRoot(node, required, nodes);
-        if (!projected) continue;
-        roots.push(projected);
-        rootPoseOverrides.set(projected, pose);
-      }
-      const scene = roots.length
-        ? await W1({ root: roots[0] }, undefined, selection.id, () => {
-          throw new Error('无渲染赛道运行时尝试读取纹理。');
-        }, {
-          environment: {}, advanceEnvironment: false, additionalRoots: roots.slice(1),
-          matrixOnlyRoots: roots, rootPoseOverrides,
-        }) : undefined;
-      if (scene && nodes.size) {
-        const elements = scene.clientWorldElements;
-        const bounds = scene.clientWorldBounds;
-        scene.clientWorldElements = node => elements(nodes.get(node) ?? node);
-        scene.clientWorldBounds = node => bounds(nodes.get(node) ?? node);
+      let scene;
+      if (renderTrack) {
+        scene = await W1(model, undefined, selection.id, renderTrack.resolveTexture, {
+          environment: renderTrack.environment, advanceEnvironment: false,
+          additionalRoots: [...offsets.keys()], rootPoseOverrides: offsets,
+        });
+      } else {
+        const { root, nodes } = movingRoadScene(model.root.scene, movingRoadTriangles);
+        const rootPoseOverrides = new Map();
+        const roots = root ? [root] : [];
+        for (const [node, pose] of offsets) {
+          const projected = collisionSceneRoot(node, required, nodes);
+          if (!projected) continue;
+          roots.push(projected);
+          rootPoseOverrides.set(projected, pose);
+        }
+        if (roots.length) {
+          scene = await W1({ root: roots[0] }, undefined, selection.id, () => {
+            throw new Error('无渲染赛道运行时尝试读取纹理。');
+          }, {
+            environment: {}, advanceEnvironment: false, additionalRoots: roots.slice(1),
+            matrixOnlyRoots: roots, rootPoseOverrides,
+          });
+          if (nodes.size) {
+            const elements = scene.clientWorldElements;
+            const bounds = scene.clientWorldBounds;
+            scene.clientWorldElements = node => elements(nodes.get(node) ?? node);
+            scene.clientWorldBounds = node => bounds(nodes.get(node) ?? node);
+          }
+        }
       }
       return {
         scene,

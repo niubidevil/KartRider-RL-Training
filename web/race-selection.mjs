@@ -11,10 +11,12 @@ const select = get('kart-select');
 let stats = {};
 let personal = {};
 let applySelection;
+let refreshCatalog;
 
 export const currentSelection = () => ({ track: track.id, kart: kart.id });
 export const selectionReady = () => ready;
 export const personalTime = () => personal[track.id];
+export const reloadCatalog = () => refreshCatalog?.();
 export async function selectRace(configuration) {
   const nextTrack = tracks.find(row => row.id === configuration.track && !row.reason);
   const nextKart = karts.find(row => row.id === configuration.kart && !row.reason);
@@ -130,18 +132,31 @@ export async function initializeSelection(onChange) {
     renderRecords();
     return onChange(track, kart);
   }
+  function useCatalog(catalog, wanted) {
+    tracks = catalog.tracks;
+    karts = catalog.vehicles;
+    const course = tracks.find(row => row.id === wanted?.track && !row.reason) ??
+      tracks.find(row => row.id === track.id && !row.reason) ?? tracks.find(row => !row.reason);
+    const vehicle = karts.find(row => row.id === wanted?.kart && !row.reason) ??
+      karts.find(row => row.id === kart.id && !row.reason) ?? karts.find(row => !row.reason);
+    ready = Boolean(course && vehicle);
+    if (course) track = course;
+    if (vehicle) kart = vehicle;
+    select.disabled = !ready;
+  }
+  refreshCatalog = async () => {
+    useCatalog(await (await request('/api/catalog')).json(), currentSelection());
+    renderKarts();
+    renderTracks();
+    if (ready) return apply();
+    get('race-status').textContent = '请从资源管理准备一张赛道和一辆车。';
+  };
   try {
     const catalog = await (await request('/api/catalog')).json();
     personal = await (await request('/api/personal-records')).json();
-    tracks = catalog.tracks;
-    karts = catalog.vehicles;
     let stored;
     try { stored = JSON.parse(sessionStorage.getItem('ppkdc-race')); } catch { /* Discard invalid selection. */ }
-    track = tracks.find(row => row.id === stored?.track && !row.reason) ??
-      tracks.find(row => row.id === track.id && !row.reason) ?? tracks.find(row => !row.reason) ?? track;
-    kart = karts.find(row => row.id === stored?.kart && !row.reason) ??
-      karts.find(row => row.id === kart.id && !row.reason) ?? karts.find(row => !row.reason) ?? kart;
-    ready = tracks.some(row => row.id === track.id && !row.reason) && karts.some(row => row.id === kart.id && !row.reason);
+    useCatalog(catalog, stored);
     applySelection = apply;
     select.disabled = !ready;
     const editor = get('record-editor');
@@ -198,7 +213,7 @@ export async function initializeSelection(onChange) {
       apply();
     });
     renderKarts();
-    apply();
+    if (ready) apply();
   } catch (error) {
     get('course-count').textContent = get('race-status').textContent = '目录读取失败 · ' + error.message;
   }

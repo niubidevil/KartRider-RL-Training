@@ -151,7 +151,7 @@ function showJob(job) {
   get('step-rate').textContent = Number.isFinite(job?.stepsPerSecond) ? job.stepsPerSecond.toFixed(1) + ' 步/秒' : '—';
   get('session-time').textContent = Number.isFinite(job?.sessionSeconds) ? job.sessionSeconds.toFixed(1) + ' 秒' : '—';
   get('pause').disabled = job?.status !== 'running' || job.remote;
-  get('continue').disabled = !job?.recoverable || !['paused', 'failed'].includes(job.status);
+  get('continue').disabled = !job?.recoverable || job.versionReady === false || !['paused', 'failed'].includes(job.status);
   get('resume-rate').disabled = get('continue').disabled || Boolean(job?.fixedInterval);
   get('append-steps').disabled = get('continue').disabled || Boolean(job?.fixedInterval);
   get('append-steps').step = job?.settings?.nSteps ?? 256;
@@ -275,15 +275,28 @@ function showRuns(runs, champion, champions = {}) {
     ]) row.insertCell().textContent = value;
     const actions = row.insertCell();
     const launch = document.createElement('button');
-    launch.textContent = '现场跑';
+    launch.textContent = '俯视跑（2D）';
     launch.disabled = !run.hasPolicy;
-    launch.setAttribute('aria-label', '现场跑 ' + run.name);
+    launch.setAttribute('aria-label', '俯视跑 ' + run.name);
     launch.addEventListener('click', () => {
       location.hash = 'live';
       if (playPolicy) void playPolicy(run.name);
       else get('race-status').textContent = '请等待赛道载入完成。';
     });
     actions.append(launch);
+    if (run.hasPolicy) {
+      const live = document.createElement('button');
+      live.type = 'button';
+      live.textContent = '实机跑（3D）';
+      live.setAttribute('aria-label', '实机跑（3D） ' + run.name);
+      live.addEventListener('click', () => {
+        location.hash = 'live';
+        const { track, kart } = run.config ?? {};
+        dispatchEvent(new CustomEvent('ppkdc-live-model', { detail: { ...currentSelection(),
+          ...(track && { track }), ...(kart && { kart }), name: run.name } }));
+      });
+      actions.append(live);
+    }
     const games = document.createElement('button');
     games.textContent = '单局记录';
     games.addEventListener('click', () => dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: run.name })));
@@ -396,28 +409,33 @@ export function initializeTraining() {
       showRuns([], null);
     }
     try {
-      const { jobs, runs, champion, champions, workers, host, migrationHeld, remoteEnabled, trackStats } =
+      const { jobs, runs, champion, champions, workers, host, migrationHeld, remoteEnabled, trackStats, bestRaces } =
         await (await request('/api/status?' + query)).json();
       if (version !== refreshVersion) return;
       loadedSelection = query;
       updateTrackStats(trackStats ?? {});
-      const records = Object.entries(trackStats ?? {}).filter(([, row]) => Number.isFinite(row.time))
-        .sort((a, b) => a[1].time - b[1].time);
-      get('all-best').textContent = records.length ? records.length + ' 张赛道已有完赛成绩。' : '暂无有效完赛成绩。';
+      const records = bestRaces ?? [];
+      get('all-best').textContent = records.length ? '按游戏版本、赛道、圈数和赛制比较完赛。' : '暂无有效完赛成绩。';
       const standings = get('all-best-records');
       const signature = JSON.stringify(records);
       if (standings.dataset.signature !== signature) {
         standings.dataset.signature = signature;
-        standings.replaceChildren(...records.map(([track, record]) => {
+        standings.replaceChildren(...records.map(record => {
           const row = document.createElement('li');
-          row.textContent = selectionTitle({ track, kart: record.kart }) + ' · ' + raceClock(record.time) +
-            (record.laps ? ' · ' + record.laps + ' 圈' : '') +
-            (record.gameRevision ? ' · ' + record.gameRevision.slice(0, 8) : '') + ' · ' + record.run + ' ';
-          const games = document.createElement('button');
-          games.type = 'button';
-          games.textContent = '查看单局';
-          games.addEventListener('click', () => dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: record.run })));
-          row.append(games);
+          row.textContent = selectionTitle(record) + ' · ' + raceClock(record.time) +
+            (record.laps ? ' · ' + record.laps + ' 圈' : ' · 圈数未记录') +
+            (record.raceMode === 'timed-practice' ? ' · 独立计时' : '') +
+            (record.gameRevision ? ' · ' + record.gameRevision.slice(0, 8) : '') + ' · ' +
+            (record.source ?? record.run ?? '本机记录') + ' ';
+          if (record.recordId) {
+            const games = document.createElement('button');
+            games.type = 'button';
+            games.textContent = '查看该局';
+            games.addEventListener('click', () => dispatchEvent(new CustomEvent('ppkdc-record-run', {
+              detail: { run: record.run ?? '', id: record.recordId },
+            })));
+            row.append(games);
+          }
           return row;
         }));
       }

@@ -9,7 +9,7 @@ import { PRACTICE_SCENE_IDS } from '../.runtime/KartSim-main/client/src/resource
 
 const client = new URL('../.runtime/KartSim-main/client/src/resources/', import.meta.url);
 await prepareTrackRuntime();
-const { Race, createRace, decodeTrack, trackId } = await import('../web-sim/kartsim.mjs');
+const { Race, createRace, decodeTrack } = await import('../web-sim/kartsim.mjs');
 const { s2, x1 } = await import('../.runtime/KartSim-main/client/src/generated/formats.js');
 const { decodeRuntimeTrack, readTrackRules, readHazardRules } = await import('../web-sim/track-runtime.mjs');
 const { untimedModeReasons } = await import('../web-sim/timed-practice.mjs');
@@ -122,7 +122,7 @@ for (const [key, entry] of entries) {
   const model = entry.modelFile ? modelsByPath.get(folder + '/' + name) :
     models.get(key)?.model ?? modelsByPath.get(folder + '/' + name);
   const { id } = entry;
-  const laps = id === trackId ? 2 : entry.laps || base?.laps || 1;
+  const laps = entry.laps || base?.laps || 1;
   const row = { id, title: entry.title ?? id, laps, mode: entry.mode ?? base?.mode, ...model };
   const original = previous.get(id);
   const specialMode = row.mode && !['item', 'speed'].includes(row.mode);

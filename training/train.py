@@ -15,7 +15,7 @@ import torch
 
 from checkpoint import read_checkpoint, restore_checkpoint, run_lock, save_checkpoint
 from environment import (
-    DEFAULT_KART, DEFAULT_TRACK, EVALUATION_CRUISES, QUALIFICATION_CRUISES,
+    DEFAULT_KART, DEFAULT_TRACK, EVALUATION_CRUISES, QUALIFICATION_CRUISES, GAME_REVISION,
     KartSimEnvironment,
 )
 from export_policy import export_policy
@@ -42,6 +42,9 @@ class Progress(BaseCallback):
                     "steps": self.num_timesteps, "outcome": info["outcome"],
                     "timeMs": info["timeMs"], "crashes": info["crashes"],
                     "reward": info["episode"]["r"],
+                    "laps": self.environment.lap_target if self.environment is not None else None,
+                    "raceMode": self.environment.race_mode if self.environment is not None else None,
+                    "raceRecord": f"train-{self.num_timesteps:012d}" if self.record_directory is not None else None,
                     "telemetry": info['telemetry'], "rewardComponents": info['rewardComponents'],
                 })
         return True
@@ -68,6 +71,7 @@ def evaluate(environment, model, cruise, qualification=False, capture=False):
             result = {
                 "cruise": cruise, "outcome": info["outcome"], "timeMs": info["timeMs"],
                 "crashes": info["crashes"], "distance": info["distance"], "trajectory": trajectory,
+                "lap": info['lap'], "section": info['section'],
                 "segments": segments, "telemetry": info['telemetry'], "rewardComponents": info['rewardComponents'],
             }
             if capture:
@@ -111,6 +115,11 @@ def make_model(args, vector_env, settings, environment):
         expected_format = "ppkdc-full-v1" if args.policy_mode == "full" else "ppkdc-speed-v1"
         if (parent.get("track", DEFAULT_TRACK), parent.get("kart", DEFAULT_KART)) != (args.track, args.kart):
             raise ValueError("The source policy belongs to a different track or vehicle.")
+        for key, actual in (('gameRevision', GAME_REVISION), ('trackHash', environment.track_hash),
+                            ('kartHash', environment.kart_hash), ('laps', environment.lap_target),
+                            ('raceMode', environment.race_mode)):
+            if parent.get(key) is not None and parent[key] != actual:
+                raise ValueError(f"The source policy uses incompatible race data ({key}).")
         if parent.get("format", expected_format) != expected_format or driving_contract(parent.get('settings', DEFAULTS), args.policy_mode) != driving_contract(settings, args.policy_mode):
             raise ValueError("The source policy uses a different control mode.")
         model = PPO.load(
@@ -174,13 +183,14 @@ def race_record(environment, result, stage, steps):
             'engineGrade': settings['engineGrade'], 'physicsFrameMs': 16, 'controlMs': environment.ticks * 16,
             'speed': 7, 'startSlot': 0, 'personalNitro': True, 'garageParts': [], 'flyingPet': None,
             'resourceVersion': 'p3553', 'startBoost': settings['startBoost'],
-            'nitroInventory': settings['nitroInventory'], 'laps': environment.lap_target,
-            'gameRevision': os.environ.get('PPKDC_GAME_REVISION', 'b506105df7f7891520296afed2d97b8eb62cf06d'),
+            'nitroInventory': settings['nitroInventory'], 'laps': environment.lap_target, 'raceMode': environment.race_mode,
+            'gameRevision': GAME_REVISION, 'trackHash': environment.track_hash, 'kartHash': environment.kart_hash,
         },
         'actionIds': {'0': 'left', '1': 'right', '2': 'forward', '3': 'brake/reverse', '4': 'drift', '5': 'nitro', '8': 'instant'},
         'columns': ['milliseconds_since_GO', 'DrivingAction', 'down_1_or_up_0'],
         'stage': stage, 'steps': steps, 'outcome': result['outcome'], 'durationMs': result['timeMs'],
-        'crashes': result['crashes'], 'edges': result['edges'],
+        'crashes': result['crashes'], 'edges': result['edges'], 'section': result['section'],
+        'completedLaps': max(0, result['lap'] - 1),
     }
 
 
@@ -228,9 +238,12 @@ def execute(args):
                 model.learning_rate = args.learning_rate
                 model.lr_schedule = FloatSchedule(args.learning_rate)
         else:
+            environment.read_identity()
             model, config = make_model(args, vector_env, settings, environment)
         config['fixedInterval'] = args.checkpoint_interval
-        config.setdefault('gameRevision', os.environ.get('PPKDC_GAME_REVISION', 'b506105df7f7891520296afed2d97b8eb62cf06d'))
+        config.setdefault('gameRevision', GAME_REVISION)
+        config.update(laps=environment.lap_target, raceMode=environment.race_mode,
+                      trackHash=environment.track_hash, kartHash=environment.kart_hash)
         if model.n_steps != rollout:
             raise ValueError("This policy uses an incompatible rollout size.")
         emit("start", steps=model.num_timesteps, startSteps=config["startSteps"], targetSteps=config["targetSteps"])
@@ -288,17 +301,26 @@ def execute(args):
             candidate = Path(temporary) / "policy.zip"
             model.save(candidate)
             candidate.replace(args.output / "policy.zip")
-        export_policy(model, args.output, track, kart, settings)
+        export_policy(model, args.output, track, kart, settings, config)
         speeds = config["evaluationCruises"]
         qualification = tuple(speeds) == QUALIFICATION_CRUISES
-        candidates = [evaluate(environment, model, speed, qualification, capture=True) for speed in speeds]
-        records = []
-        for index, race in enumerate(candidates, start=1):
-            record = race_record(environment, race, 'evaluation', model.num_timesteps)
-            save_json(records_dir / f"eval-{index:03d}.json", record)
-            records.append(record)
-            race.pop('edges')
-        save_json(args.output / 'keys.json', records)
+        def run_evaluations(driver, stage, prefix):
+            results = []
+            records = []
+            for index, speed in enumerate(speeds, start=1):
+                race = evaluate(environment, driver, speed, qualification, capture=True)
+                index_name = f'{prefix}-{index:03d}'
+                record = race_record(environment, race, stage, model.num_timesteps)
+                save_json(records_dir / (index_name + '.json'), record)
+                records.append(record)
+                race.pop('edges')
+                race['raceRecord'] = index_name
+                results.append(race)
+            return results, records
+
+        candidates, candidate_records = run_evaluations(model, 'evaluation', 'eval')
+        save_json(args.output / 'keys.json', candidate_records)
+        baselines, _ = run_evaluations(None, 'baseline', 'baseline')
         grade, ticks, instant, launch, inventory = driving_contract(settings, mode)
         protocol = f"kart{kart}-full-input-v1" if mode == "full" else f"kart{kart}-speed-offset-v1"
         if driving_contract(settings, mode) != driving_contract(DEFAULTS, mode):
@@ -306,7 +328,7 @@ def execute(args):
         report = {
             "steps": model.num_timesteps, "config": config,
             "protocol": protocol,
-            "baseline": [evaluate(environment, None, speed, qualification) for speed in speeds],
+            "baseline": baselines,
             "candidate": candidates,
         }
         save_json(args.output / 'evaluation.json', report)

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { availableParallelism, freemem, totalmem } from 'node:os';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { inflateSync } from 'node:zlib';
 import { createServer } from '../.runtime/KartSim-main/client/node_modules/vite/dist/node/index.js';
@@ -15,17 +15,27 @@ import { championsByProtocol, rankedChampion, slowerSections, summarizeRaces } f
 import { inspectEnvironment } from './doctor.mjs';
 import { createTuner } from './tuning.mjs';
 import { trainingFleet } from './fleet.mjs';
-import { defaultSelection, raceCatalog, requireTrack, sameSelection, selectionOf, trackById } from './race-catalog.mjs';
-import downloads from '../tools/downloads.json' with { type: 'json' };
-import { tsImport } from '../.runtime/KartSim-main/client/node_modules/tsx/dist/esm/api/index.mjs';
+import { defaultSelection, raceCatalog, requireTrack, sameSelection, selectionOf, vehicleAvailability, vehicleById } from './race-catalog.mjs';
+import { hashValue, resourceFile, trackIdentity, vehicleIdentity } from './resource-state.mjs';
+import { buildStandings } from './race-standings.mjs';
+import { register as registerTypescript } from '../.runtime/KartSim-main/client/node_modules/tsx/dist/esm/api/index.mjs';
 import { prepareTrackRuntime } from './prepare-track-runtime.mjs';
+import { gameRevision, gameRoot, listGameVersions, registerGameImports, requestedGameVersion,
+  requestedRevision, resolveGameImport, validRevision } from './game-version.mjs';
 
 await prepareTrackRuntime();
-const { archiveReader } = await tsImport('./archive-files.mjs', import.meta.url);
-const { raceRecords } = await tsImport('./race-records.mjs', import.meta.url);
+registerGameImports();
+await import(pathToFileURL(join(gameRoot, 'client/src/physics/node-raw-test-hook.mjs')).href);
+registerTypescript();
+const { archiveReader } = await import('./archive-files.mjs');
+import { raceRecords } from './race-records.mjs';
+const resources = await import('./manage-resources.mjs');
+const sceneAssets = await import('./scene-assets.mjs');
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const mirror = join(root, '.runtime', 'KartSim-main', 'mirror');
+const mirror = join(gameRoot, 'mirror');
+process.env.PPKDC_GAME_ROOT = gameRoot;
+process.env.PPKDC_GAME_REVISION = gameRevision;
 const runs = process.env.PPKDC_RUNS_DIR ?? join(root, 'runs');
 const python = process.env.PPKDC_PYTHON ?? join(root, '.runtime', 'python', 'Scripts', 'python.exe');
 const port = Number(process.env.PPKDC_PORT ?? '8790');
@@ -41,6 +51,7 @@ const jobs = trainingJobs(root, python, stateDir, runs);
 const records = raceRecords(runs, join(runs, '_imported-records'), referenceKeys);
 const migrationHold = join(root, '.runtime', 'migration-hold');
 let exporting = false;
+let managingAssets = false;
 const held = () => existsSync(migrationHold);
 const fleet = trainingFleet(root, {
   token: process.env.PPKDC_ENABLE_LAN_WORKERS === '1' ? process.env.PPKDC_WORKER_TOKEN : undefined,
@@ -90,8 +101,7 @@ async function sendFile(response, path, contentType) {
   stream.pipe(response);
 }
 
-async function readJson(request, limit = 4096) {
-  if (request.headers['content-type'] !== 'application/json') throw new TypeError('请求必须使用 JSON。');
+async function readBytes(request, limit) {
   const chunks = [];
   let size = 0;
   for await (const part of request) {
@@ -99,7 +109,12 @@ async function readJson(request, limit = 4096) {
     if (size > limit) throw Object.assign(new Error('文件或训练参数超出大小限制。'), { statusCode: 413 });
     chunks.push(part);
   }
-  return JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+  return Buffer.concat(chunks, size);
+}
+
+async function readJson(request, limit = 4096) {
+  if (request.headers['content-type'] !== 'application/json') throw new TypeError('请求必须使用 JSON。');
+  return JSON.parse((await readBytes(request, limit)).toString('utf8'));
 }
 
 async function migrate(...args) {
@@ -239,16 +254,28 @@ async function listRuns() {
 const app = await createServer({
   root,
   configFile: false,
-  cacheDir: join(root, '.runtime', 'vite'),
+  cacheDir: join(stateDir, 'vite', gameRevision),
+  resolve: { alias: [
+    { find: /^three$/, replacement: join(gameRoot, 'client', 'node_modules', 'three', 'build', 'three.module.js') },
+    { find: 'three/addons', replacement: join(gameRoot, 'client', 'node_modules', 'three', 'examples', 'jsm') },
+  ] },
   server: {
     host: '127.0.0.1',
     port,
     strictPort: true,
     cors: false,
+    hmr: false,
     watch: { ignored: ['**/.runtime/**', '**/runs/**'] },
     fs: { deny: ['.env*', '*.{crt,pem}', '**/.git/**', '**/参考资料/**', '**/runs/**'] },
   },
   plugins: [{
+    name: 'ppkdc-selected-game-version',
+    enforce: 'pre',
+    resolveId(source) { return resolveGameImport(source)?.replaceAll('\\', '/'); },
+    transformIndexHtml: { order: 'pre', handler() {
+      return [{ tag: 'meta', attrs: { name: 'ppkdc-game-revision', content: gameRevision }, injectTo: 'head-prepend' }];
+    } },
+  }, {
     name: 'ppkdc-local-training',
     configureServer(server) {
       server.middlewares.use(async (request, response, next) => {
@@ -256,10 +283,43 @@ const app = await createServer({
         const path = url.pathname;
         if (!path.startsWith('/api/')) return next();
         try {
+          const pageRevision = request.headers['x-ppkdc-game-revision'];
+          if (pageRevision && pageRevision !== gameRevision) {
+            return reply(response, 409, { error: '游戏端版本已切换，请刷新控制台。' });
+          }
           if (request.method === 'GET' && path === '/api/download-list') {
             return await sendFile(response, join(root, 'tools', 'downloads.json'), 'application/json');
           }
           if (request.method === 'GET' && path === '/api/catalog') return reply(response, 200, raceCatalog());
+          if (request.method === 'GET' && path === '/api/resources') {
+            return reply(response, 200, resources.listManagedResources(url.searchParams.get('type')));
+          }
+          if (request.method === 'GET' && path === '/api/kart/glb') {
+            const kart = vehicleById(Number(url.searchParams.get('kart')));
+            if (!kart?.custom || vehicleAvailability(kart)) return reply(response, 404, { error: '自定义车模缺失或校验不符。' });
+            const expected = url.searchParams.get('hash');
+            const data = await readFile(resourceFile('vehicles', String(kart.id), 'model.glb'));
+            if ((expected && expected !== vehicleIdentity(kart)) || (kart.fileHash && hashValue(data) !== kart.fileHash)) {
+              return reply(response, 409, { error: '自定义车模已变化，请重新选择该局。' });
+            }
+            response.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+            return response.end(data);
+          }
+          if (request.method === 'GET' && path.startsWith('/api/scene/')) {
+            const kind = url.searchParams.get('kind');
+            const id = url.searchParams.get('id');
+            const hash = url.searchParams.get('hash');
+            if (path === '/api/scene/describe') return reply(response, 200, await sceneAssets.describeScene(kind, id, hash));
+            if (path === '/api/scene/file') {
+              if (url.searchParams.get('revision') !== gameRevision) return reply(response, 409, { error: '游戏端版本已变化。' });
+              const bytes = await sceneAssets.readSceneAsset(kind, id, url.searchParams.get('archive'), url.searchParams.get('file'), hash);
+              response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length });
+              return response.end(bytes);
+            }
+          }
+          if (request.method === 'GET' && path === '/api/game-versions') return reply(response, 200, {
+            active: gameRevision, requested: requestedRevision(), versions: listGameVersions(),
+          });
           if (request.method === 'GET' && path === '/api/records') {
             const page = Number(url.searchParams.get('offset') ?? 0);
             if (!Number.isSafeInteger(page) || page < 0) throw new TypeError('记录分页无效。');
@@ -286,8 +346,14 @@ const app = await createServer({
             const photo = path.endsWith('/photo');
             const file = photo ? track.thumb : track.path;
             if (!file) return reply(response, 404, { error: '该赛道没有缩略图。' });
-            const reader = await archiveReader(track.archive);
+            const expected = url.searchParams.get('hash');
+            const hash = trackIdentity(track);
+            if (expected && expected !== hash) return reply(response, 409, { error: '赛道资源已变化，请重新选择。' });
+            const reader = await archiveReader(track.archive, [file]);
             const data = await reader.read(file);
+            if (track.custom && hash !== trackIdentity(requireTrack(track.id))) {
+              return reply(response, 409, { error: '自定义赛道已变化，请重新选择。' });
+            }
             response.writeHead(200, {
               'Content-Type': photo ? 'image/png' : 'application/octet-stream', 'Content-Length': data.length,
               'Cache-Control': 'no-cache',
@@ -319,27 +385,13 @@ const app = await createServer({
               track: url.searchParams.get('track') ?? undefined,
               kart: url.searchParams.has('kart') ? Number(url.searchParams.get('kart')) : undefined,
             });
+            selected.gameRevision = gameRevision;
             const allRuns = await listRuns();
             const allJobs = [...jobs.list(), ...remoteJobs()].sort((a, b) => b.name.localeCompare(a.name));
             const saved = allRuns.filter(run => sameSelection(run.config, selected));
-            const trackStats = {};
-            for (const run of allRuns) {
-              const { track, kart } = selectionOf(run.config);
-              const best = trackStats[track] ??= { laps: trackById(track)?.laps, gameRevision: downloads.kartsim.commit };
-              const time = run.candidateSummary.fastestMs;
-              if (time !== null && (best.time === undefined || time < best.time)) Object.assign(best, { time, kart, run: run.name });
-            }
-            for (const job of allJobs) {
-              const { track, kart } = selectionOf(job);
-              const record = trackStats[track] ??= { laps: trackById(track)?.laps, gameRevision: downloads.kartsim.commit };
-              record.active ||= ['running', 'pausing', 'evaluating'].includes(job.status);
-              const time = job.bestEpisode?.timeMs;
-              if (Number.isFinite(time) && (record.time === undefined || time < record.time)) {
-                Object.assign(record, { time, kart, run: job.name });
-              }
-            }
+            const standings = buildStandings(allRuns, allJobs, gameRevision, await records.importedFinishes());
             return reply(response, 200, {
-              jobs: allJobs, trackStats,
+              jobs: allJobs, ...standings,
               runs: saved, champion: rankedChampion(saved), champions: championsByProtocol(saved),
               workers: fleet.configured ? fleet.workers() : [], remoteEnabled: fleet.configured,
               migrationHeld: held(),
@@ -378,6 +430,28 @@ const app = await createServer({
               return reply(response, 200, await receivePackage(request, path.endsWith('/restore')));
             }
             if (path.startsWith('/api/tuning/')) return reply(response, 409, { error: '该功能尚未开发完毕' });
+            const asset = /^\/api\/resources\/(tracks|vehicles)\/(enable|disable|import)$/.exec(path);
+            if (asset || path === '/api/resources/container') {
+              if (managingAssets || exporting || jobs.list().some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
+                return reply(response, 409, { error: '请暂停训练并等待当前资源或迁移操作完成。' });
+              }
+              managingAssets = true;
+              try {
+                if (!asset) return reply(response, 201, await resources.importContainer(url.searchParams.get('name'), request));
+                const [, type, action] = asset;
+                if (action === 'import') {
+                  const imported = type === 'tracks' ? await resources.importCustomMap(await readBytes(request, 48 * 1024 ** 2))
+                    : await resources.importCustomVehicle(await readJson(request, 13 * 1024 ** 2));
+                  return reply(response, 201, imported);
+                }
+                const payload = await readJson(request);
+                const changed = await (action === 'enable' ? resources.enableResource(type, payload.id)
+                  : resources.disableResource(type, payload.id));
+                return reply(response, 200, changed);
+              } finally {
+                managingAssets = false;
+              }
+            }
             if (path === '/api/models') {
               if (exporting) return reply(response, 409, { error: '正在建立迁移快照。' });
               return reply(response, 201, await receiveModel(request));
@@ -387,6 +461,22 @@ const app = await createServer({
               return reply(response, 201, { ids: await records.save(await readJson(request, 30_000_000)) });
             }
             const payload = await readJson(request);
+            if (path === '/api/game-versions/select' || path === '/api/game-versions/install') {
+              const revision = typeof payload.revision === 'string' ? payload.revision.toLowerCase() : null;
+              if (!validRevision(revision)) throw new TypeError('请输入 KartSim 的完整 40 位提交号。');
+              if (path.endsWith('/install') && !listGameVersions().some(row => row.revision === revision && row.compatible)) {
+                try {
+                  await execute(python, [join(root, 'tools', 'install-game-version.py'), revision], {
+                    timeout: 240_000, windowsHide: true, maxBuffer: 64 * 1024,
+                  });
+                } catch (error) {
+                  const detail = error.stderr?.trim().split(/\r?\n/).at(-1) ?? error.message;
+                  throw Object.assign(new Error('游戏端安装失败 · ' + detail), { statusCode: 422 });
+                }
+              }
+              if (path.endsWith('/select')) requestedGameVersion(revision);
+              return reply(response, 200, { active: gameRevision, requested: requestedRevision(), versions: listGameVersions() });
+            }
             if (path === '/api/personal-records') {
               const track = requireTrack(payload.track).id;
               if (payload.ms !== null && (!Number.isInteger(payload.ms) || payload.ms < 1 || payload.ms > 1_800_000)) {
@@ -405,6 +495,7 @@ const app = await createServer({
               return reply(response, 409, { error: '恢复目录的调度已暂停，请在确认源机已停派后启用调度。' });
             }
             if (path === '/api/training' || training) {
+              if (managingAssets) return reply(response, 409, { error: '正在准备训练资源。' });
               if (!training && payload.workerId && !sameSelection(payload, defaultSelection)) {
                 throw new TypeError('多图车训练仅在本机可用。');
               }
@@ -412,7 +503,7 @@ const app = await createServer({
                 : payload.workerId ? fleet.enqueue(payload.workerId, payload) : jobs.start(payload));
             }
             if (path === '/api/migration/export') {
-              if (exporting || [...jobs.list(), ...remoteJobs()].some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
+              if (exporting || managingAssets || [...jobs.list(), ...remoteJobs()].some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
                 return reply(response, 409, { error: '导出前请暂停训练。' });
               }
               exporting = true;
@@ -441,6 +532,6 @@ const app = await createServer({
 await app.listen();
 console.log('训练台 http://127.0.0.1:' + port + '/web/');
 setInterval(() => {
-  if (exporting || held()) return;
+  if (exporting || managingAssets || held()) return;
   try { jobs.advance(); } catch (error) { console.error(error.message); }
 }, 2000).unref();
