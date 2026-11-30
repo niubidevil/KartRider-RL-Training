@@ -1,4 +1,4 @@
-import { get, post, raceClock, request } from './shared.mjs';
+import { get, raceClock, request } from './shared.mjs';
 
 let tracks = [];
 let karts = [];
@@ -9,13 +9,11 @@ let page = 0;
 const pageSize = 18;
 const select = get('kart-select');
 let stats = {};
-let personal = {};
 let applySelection;
 let refreshCatalog;
 
 export const currentSelection = () => ({ track: track.id, kart: kart.id });
 export const selectionReady = () => ready;
-export const personalTime = () => personal[track.id];
 export const reloadCatalog = () => refreshCatalog?.();
 export async function selectRace(configuration) {
   const nextTrack = tracks.find(row => row.id === configuration.track && !row.reason);
@@ -38,7 +36,7 @@ function renderTracks() {
   const filter = get('course-search').value.trim().toLowerCase();
   const state = get('course-filter').value;
   const visible = tracks.filter(row => matches(row, filter) && {
-    all: true, ready: !row.reason, unavailable: Boolean(row.reason), personal: Boolean(personal[row.id]),
+    all: true, ready: !row.reason, unavailable: Boolean(row.reason),
     practiced: Boolean(stats[row.id]), competitive: !row.reason && !row.practice,
   }[state]);
   const pages = Math.max(1, Math.ceil(visible.length / pageSize));
@@ -73,10 +71,10 @@ function renderTracks() {
         button.prepend(photo);
       }
       const score = stats[row.id];
-      if (score?.time || score?.active || personal[row.id]) {
+      if (score?.time || score?.active) {
         const result = document.createElement('small');
         result.className = 'course-score';
-        result.textContent = [score?.time && 'AI ' + raceClock(score.time), personal[row.id] && '个人 ' + raceClock(personal[row.id]), score?.active && '训练中'].filter(Boolean).join(' · ');
+        result.textContent = [score?.time && 'AI ' + raceClock(score.time), score?.active && '训练中'].filter(Boolean).join(' · ');
         button.append(result);
       }
       li.append(button);
@@ -85,21 +83,9 @@ function renderTracks() {
   }));
 }
 
-function renderRecords() {
-  const time = personalTime();
-  const best = stats[track.id];
-  get('personal-best').textContent = raceClock(time);
-  get('track-best').textContent = raceClock(best?.time);
-  get('track-best-note').textContent = best?.time ? (karts.find(k => k.id === best.kart)?.title ?? best.kart) + ' · ' + best.run : '暂无网页仿真成绩';
-  const delta = time && best?.time ? best.time - time : null;
-  get('personal-gap').textContent = delta === null ? '—' : `${delta > 0 ? '+' : ''}${(delta / 1000).toFixed(3)} s`;
-  get('personal-gap-note').textContent = delta === null ? '当前赛道' : delta === 0 ? '持平' : delta > 0 ? '个人记录更快' : 'AI 网页成绩更快';
-}
-
 export function updateTrackStats(values) {
   const changed = JSON.stringify(values) !== JSON.stringify(stats);
   stats = values;
-  renderRecords();
   if (changed && get('course-picker').open) renderTracks();
 }
 
@@ -119,9 +105,7 @@ function renderKarts() {
 }
 
 function syncTitles() {
-  get('selected-course-code').textContent = track.id.toUpperCase() + ' · 网页仿真';
-  get('selected-course-title').textContent = get('catalog-course-title').textContent = track.title;
-  get('selected-race-spec').textContent = kart.title + ' / 单人计时 / ' + track.laps + ' 圈';
+  get('catalog-course-title').textContent = track.title;
   get('catalog-course-spec').textContent = trackLine(track);
   get('catalog-current-kart').textContent = kart.title + ' · ' + kart.id;
 }
@@ -129,7 +113,6 @@ function syncTitles() {
 export async function initializeSelection(onChange) {
   function apply() {
     syncTitles();
-    renderRecords();
     return onChange(track, kart);
   }
   function useCatalog(catalog, wanted) {
@@ -149,34 +132,15 @@ export async function initializeSelection(onChange) {
     renderKarts();
     renderTracks();
     if (ready) return apply();
-    get('race-status').textContent = '请从资源管理准备一张赛道和一辆车。';
+    get('header-track-state').textContent = '待安装图车';
   };
   try {
     const catalog = await (await request('/api/catalog')).json();
-    personal = await (await request('/api/personal-records')).json();
     let stored;
     try { stored = JSON.parse(sessionStorage.getItem('ppkdc-race')); } catch { /* Discard invalid selection. */ }
     useCatalog(catalog, stored);
     applySelection = apply;
     select.disabled = !ready;
-    const editor = get('record-editor');
-    let editedTrack;
-    get('edit-record').addEventListener('click', () => {
-      editedTrack = track.id;
-      editor.returnValue = '';
-      get('record-seconds').value = personal[editedTrack] ? personal[editedTrack] / 1000 : '';
-      editor.showModal();
-    });
-    editor.addEventListener('close', async () => {
-      const seconds = get('record-seconds').valueAsNumber;
-      const ms = editor.returnValue === 'clear' ? null : editor.returnValue === 'save' && Number.isFinite(seconds) ? Math.round(seconds * 1000) : undefined;
-      if (ms === undefined) return;
-      try {
-        personal = await post('/api/personal-records', { track: editedTrack, ms });
-        renderRecords();
-        renderTracks();
-      } catch (error) { get('personal-gap-note').textContent = error.message; }
-    });
     get('demo-preset').addEventListener('click', () => {
       const course = tracks.find(row => row.id === 'village_R01' && !row.reason);
       const vehicle = karts.find(row => row.id === 1587 && !row.reason);
@@ -215,6 +179,7 @@ export async function initializeSelection(onChange) {
     renderKarts();
     if (ready) apply();
   } catch (error) {
-    get('course-count').textContent = get('race-status').textContent = '目录读取失败 · ' + error.message;
+    get('course-count').textContent = '目录读取失败 · ' + error.message;
+    get('header-track-state').textContent = '目录读取失败';
   }
 }

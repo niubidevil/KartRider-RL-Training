@@ -373,7 +373,7 @@ const app = await createServer({
           if (request.method === 'GET' && path === '/api/records') {
             const page = Number(url.searchParams.get('offset') ?? 0);
             if (!Number.isSafeInteger(page) || page < 0) throw new TypeError('记录分页无效。');
-            return reply(response, 200, await records.list(url.searchParams.get('run'), page));
+            return reply(response, 200, await records.list(url.searchParams.get('run'), page, url.searchParams.get('standalone') === '1'));
           }
           if (request.method === 'GET' && path.startsWith('/api/records/')) {
             const id = path.slice('/api/records/'.length);
@@ -416,6 +416,7 @@ const app = await createServer({
           }
           const policy = /^\/api\/runs\/([a-z0-9][a-z0-9_-]{0,100})\/((?:policy|evaluation)\.(?:onnx|json|zip)|keys\.json)$/i.exec(path);
           if (request.method === 'GET' && policy) {
+            if (policy[2].toLowerCase() === 'keys.json') return reply(response, 200, await records.evaluationKeys(policy[1]));
             return await sendFile(response, join(runs, policy[1], policy[2]),
               policy[2].endsWith('.json') ? 'application/json' : policy[2].endsWith('.zip') ? 'application/zip' : 'application/octet-stream');
           }
@@ -437,11 +438,15 @@ const app = await createServer({
             });
             selected.gameRevision = gameRevision;
             const allRuns = await listRuns();
-            const allJobs = [...jobs.list(), ...remoteJobs()].sort((a, b) => b.name.localeCompare(a.name));
+            const omitted = await records.removedIds();
+            const allJobs = [...jobs.list(omitted), ...remoteJobs()].sort((a, b) => b.name.localeCompare(a.name));
             const saved = allRuns.filter(run => sameSelection(run.config, selected));
-            const standings = buildStandings(allRuns, allJobs, gameRevision, await records.importedFinishes());
+            const standings = buildStandings(allRuns, allJobs, gameRevision,
+              [...await records.localFinishes(), ...await records.importedFinishes()], omitted);
             return reply(response, 200, {
               jobs: allJobs, ...standings,
+              archiveRuns: allRuns.map(({ name, config, hasPolicy, candidate, baseline }) =>
+                ({ name, ...config, hasPolicy, evaluationCount: candidate.length, baselineCount: baseline.length })),
               runs: saved, champion: rankedChampion(saved), champions: championsByProtocol(saved),
               workers: fleet.configured ? fleet.workers() : [], remoteEnabled: fleet.configured,
               migrationHeld: held(),
@@ -480,6 +485,16 @@ const app = await createServer({
               return reply(response, 200, await receivePackage(request, path.endsWith('/restore')));
             }
             if (path.startsWith('/api/tuning/')) return reply(response, 409, { error: '该功能尚未开发完毕' });
+            if (path === '/api/records/remove' || path === '/api/models/remove') {
+              const { id } = await readJson(request);
+              if (exporting || held()) return reply(response, 409, { error: '请先完成当前迁移操作。' });
+              if (path === '/api/models/remove' && remoteJobs().some(job => job.resume === id &&
+                ['queued', 'running', 'evaluating'].includes(job.status))) {
+                return reply(response, 409, { error: '该模型仍被训练节点使用。' });
+              }
+              const removed = path === '/api/records/remove' ? await records.remove(id) : jobs.removeModel(id);
+              return reply(response, removed ? 200 : 404, removed ? { removed } : { error: '找不到所选项目。' });
+            }
             const asset = /^\/api\/resources\/(tracks|vehicles)\/(enable|disable|import)$/.exec(path);
             if (asset || path === '/api/resources/container' || path === '/api/resources/native-assets') {
               if (managingAssets || exporting || jobs.list().some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
@@ -549,6 +564,9 @@ const app = await createServer({
             }
             if (path === '/api/training' || training) {
               if (managingAssets) return reply(response, 409, { error: '正在准备训练资源。' });
+              if (!training && payload.policyMode !== undefined && payload.policyMode !== 'full') {
+                throw new TypeError('新训练仅支持模型全控。');
+              }
               if (!training && payload.workerId && !sameSelection(payload, defaultSelection)) {
                 throw new TypeError('多图车训练仅在本机可用。');
               }

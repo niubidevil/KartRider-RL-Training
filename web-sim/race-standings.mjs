@@ -2,11 +2,11 @@ import { pinnedGameRevision } from './recording-format.mjs';
 import { trackById } from './race-catalog.mjs';
 import { trackIdentity } from './resource-state.mjs';
 
-export function buildStandings(runs, jobs, activeRevision, imported = []) {
+export function buildStandings(runs, jobs, activeRevision, imported = [], removed = () => false) {
   const groups = new Map();
   const trackStats = {};
   function add(spec, race, run, recordId) {
-    if (race.outcome !== 'finished' || !Number.isFinite(race.timeMs)) return;
+    if (removed(recordId) || race.outcome !== 'finished' || !Number.isFinite(race.timeMs)) return;
     const track = spec.track ?? 'village_R01';
     const kart = spec.kart ?? 373;
     const gameRevision = spec.gameRevision ?? pinnedGameRevision;
@@ -40,7 +40,10 @@ export function buildStandings(runs, jobs, activeRevision, imported = []) {
       local.active ||= ['running', 'pausing', 'evaluating'].includes(job.status);
     }
   }
-  for (const record of imported) add(record.configuration, { timeMs: record.timeMs, outcome: 'finished', source: '导入记录' },
-    undefined, record.id);
+  for (const record of imported) {
+    const source = record.id?.includes('~probe-') ? '阶段测跑' :
+      ({ training: '训练采样', evaluation: '模型评估', baseline: '规则基线' })[record.stage] ?? '导入记录';
+    add(record.configuration, { timeMs: record.timeMs, outcome: 'finished', source }, record.run, record.id);
+  }
   return { trackStats, bestRaces: [...groups.values()].sort((a, b) => a.track.localeCompare(b.track) || a.time - b.time) };
 }

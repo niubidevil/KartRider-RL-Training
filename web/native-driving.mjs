@@ -3,7 +3,7 @@ import { keyReplay } from '../web-sim/recording.mjs';
 
 // The trained policy and recordings keep their fixed-step driving contract. The
 // stock TimeAttackStage presents that physics and owns the HUD, camera and audio.
-export function driveNativeRace(app, race, settings, { record, policy, update, finish, fail }) {
+export function driveNativeRace(app, race, settings, { record, policy, update, finish, fail, setVolume }) {
   const stage = app.presenter.currentRaceStage;
   const life = app.session.lifecycle;
   const originalTick = stage.updateDriving.bind(stage);
@@ -37,6 +37,7 @@ export function driveNativeRace(app, race, settings, { record, policy, update, f
   let bestDistance = 0;
   let progressTime = 0;
   let outcome;
+  const lapTimes = [];
 
   app.setAutoForwardEnabled(false);
   app.setNitroSeamlessMode('off');
@@ -57,14 +58,18 @@ export function driveNativeRace(app, race, settings, { record, policy, update, f
     const route = race.track.getRouteState(race.kart);
     track.routeStates.set(viewPhysics, route);
     const now = gameTime(rawNow);
+    const { timedLap, lapStartedAtMs } = life.lapTiming;
     const actions = life.tick({ rawNowMs: now, routeProgress: route.lap,
       finishThreshold: race.lapTarget, currentLap: route.lap, totalLaps: race.lapTarget });
+    if (timedLap > 0 && life.lapTiming.timedLap === timedLap + 1) {
+      lapTimes.push((life.lapTiming.lapStartedAtMs - lapStartedAtMs) >>> 0);
+    }
     app.handleTimeAttackActions(actions.filter(action => action.kind !== 'return-to-ready'), now);
   }
 
   function refreshPicture(rawNow) {
     app.updateActiveRaceCamera(gameTime(rawNow));
-    update(state);
+    update(state, lapTimes);
   }
 
   function decide() {
@@ -148,6 +153,7 @@ export function driveNativeRace(app, race, settings, { record, policy, update, f
   };
 
   return {
+    setVolume,
     pause(value) {
       paused = value;
       lastRaw = undefined;

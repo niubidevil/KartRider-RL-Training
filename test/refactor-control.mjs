@@ -57,9 +57,10 @@ async function browserPages() {
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(origin + '/web/');
     await page.waitForFunction(() => !document.querySelector('#kart-select').disabled);
+    await page.waitForFunction(() => document.querySelector('#host-resources').textContent.includes('可用内存'));
     for (const width of [320, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 900 });
-      for (const route of ['overview', 'training-manual', 'training-fixed', 'training-llm',
+      for (const route of ['overview', 'training-manual', 'training-fixed', 'training-llm', 'data',
         'resources-client', 'resources-tracks', 'resources-vehicles', 'settings', 'live']) {
         await page.evaluate(hash => { location.hash = hash; }, route);
         await page.waitForFunction(expected => document.documentElement.dataset.page === expected, route);
@@ -71,6 +72,14 @@ async function browserPages() {
     await page.getByRole('link', { name: '训练', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('#training [type=submit]').disabled);
     assert.equal(await page.locator('#training [name=steps]').isVisible(), true);
+    assert.equal(await page.locator('#player-options').isVisible(), true);
+    assert.equal(await page.locator('#training-settings').isVisible(), false);
+    await page.getByLabel('碰撞', { exact: true }).selectOption('2');
+    await page.locator('#parameter-mode').selectOption('pro');
+    assert.equal(await page.locator('#training [name=crashPenalty]').inputValue(), '8');
+    await page.locator('#training [name=crashPenalty]').evaluate(input => { input.value = '6'; });
+    await page.locator('#parameter-mode').selectOption('simple');
+    assert.equal(await page.getByLabel('碰撞', { exact: true }).inputValue(), 'custom');
     await page.getByRole('link', { name: '固参自动', exact: true }).click();
     assert.equal(await page.getByLabel('每多少步保存一次').isVisible(), true);
     assert.equal(await page.locator('#training [name=steps]').isVisible(), false);
@@ -93,7 +102,11 @@ async function browserModel(run) {
   });
   try {
     const page = await browser.newPage();
-    await page.goto(origin + '/web/#overview');
+    await page.goto(origin + '/web/#data');
+    await page.locator('#archive-model').selectOption(run);
+    await page.locator('#archive-records li').filter({ hasText: '模型评估' }).first().getByRole('button', { name: '观看' }).click();
+    await page.waitForFunction(name => document.querySelector('#race-record').value.startsWith('local~' + name + '~'), run);
+    await page.getByRole('link', { name: '数据', exact: true }).click();
     await page.getByRole('button', { name: '实机跑（3D） ' + run, exact: true }).click();
     const feedback = page.locator('#scene-playback-status');
     const canvas = page.locator('#game-scene');

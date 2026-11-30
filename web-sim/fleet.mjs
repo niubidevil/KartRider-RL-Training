@@ -200,13 +200,13 @@ export function trainingFleet(root, { token, bind = '127.0.0.1', port = 8794, ca
       if (state.jobs.some(job => job.workerId === id && active(job))) {
         throw Object.assign(new Error('所选训练机的训练槽正在使用。'), { statusCode: 409 });
       }
-      const { steps, seed, learningRate, resume = '', cores = 1, qualification = false, policyMode = 'speed' } = values;
+      const { steps, seed, learningRate, resume = '', cores = 1, qualification = false, policyMode = 'full' } = values;
       if (!Number.isInteger(steps) || steps < 256 || steps > 1_000_000 || steps % 256 ||
           !Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32 ||
           !Number.isFinite(learningRate) || learningRate < 0.000001 || learningRate > 0.01 ||
           !Number.isInteger(cores) || cores < 1 || cores > Math.min(8, machine.cpus) ||
           typeof qualification !== 'boolean' ||
-          !['speed', 'full'].includes(policyMode) ||
+          policyMode !== 'full' ||
           (resume !== '' && (!validRunName(resume) || !existsSync(join(runDir(resume), 'policy.zip'))))) {
         throw new TypeError('远程任务参数、核心数或来源模型无效。');
       }

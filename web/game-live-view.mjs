@@ -1,5 +1,6 @@
 import { checkRaceConfiguration, keyRecording, recordFrameMs } from '../web-sim/recording-format.mjs';
 import { clock, get, post, request } from './shared.mjs';
+import { liveMap } from './live-map.mjs';
 
 const nativePage = './native-race.html';
 
@@ -11,11 +12,31 @@ export function initializeGameLive() {
   const stop = get('stop-3d');
   const save = get('save-live-record');
   const prepare = get('prepare-native-assets');
+  const theater = get('live-theater');
+  const volume = get('live-volume');
+  const mute = get('live-mute');
+  const size = get('live-size');
+  const laps = get('live-laps');
   let running;
   let completed;
   let missing;
   let preparedUrl;
   let sequence = 0;
+  volume.value = localStorage.getItem('ppkdc-live-volume') ?? '65';
+  mute.checked = localStorage.getItem('ppkdc-live-muted') === 'true';
+  size.value = localStorage.getItem('ppkdc-live-size') ?? 'fit';
+  theater.dataset.size = size.value;
+  function applyVolume() {
+    running?.driver?.setVolume(mute.checked ? 0 : volume.valueAsNumber / 100);
+    localStorage.setItem('ppkdc-live-volume', volume.value);
+    localStorage.setItem('ppkdc-live-muted', String(mute.checked));
+  }
+  volume.addEventListener('input', applyVolume);
+  mute.addEventListener('change', applyVolume);
+  size.addEventListener('change', () => {
+    theater.dataset.size = size.value;
+    localStorage.setItem('ppkdc-live-size', size.value);
+  });
 
   function prepareGame() {
     if (preparedUrl) return;
@@ -32,6 +53,8 @@ export function initializeGameLive() {
       running = undefined;
     }
     frame.hidden = true;
+    theater.hidden = true;
+    monitor.textContent = '';
     preparedUrl = undefined;
     frame.removeAttribute('src');
     pause.disabled = stop.disabled = true;
@@ -71,8 +94,14 @@ export function initializeGameLive() {
     monitor.textContent = '';
     delete frame.dataset.result;
     frame.hidden = false;
+    theater.hidden = false;
+    const map = get('live-map');
+    map.getContext('2d').clearRect(0, 0, map.width, map.height);
+    laps.textContent = '正在等待完赛圈速。';
     feedback.textContent = '正在启动 KartSim 原版比赛。';
     const player = { controller: new AbortController(), paused: false };
+    let draw;
+    let shownLaps = 0;
     const { signal } = player.controller;
     running = player;
     stop.disabled = false;
@@ -101,13 +130,19 @@ export function initializeGameLive() {
       if (source.record) checkRaceConfiguration(source.record, identity);
       player.driver = await game.play(track, kart, identity, source, {
         fail,
-        update(state) {
+        ready(road) { if (!signal.aborted) draw = liveMap(map, road); },
+        update(state, lapTimes) {
           if (signal.aborted) return;
           pause.disabled = false;
           feedback.textContent = source.record ? 'KartSim 正在播放本局。' : '模型正在 KartSim 中驾驶。';
           const lap = Math.max(0, Math.min(state.lap - 1, track.laps));
           monitor.textContent = '已跑 ' + lap + ' / ' + track.laps + ' 圈 · ' + clock(state.timeMs) +
             ' · ' + state.speedKmh.toFixed(0) + ' km/h · 碰撞 ' + state.crashes;
+          draw?.(state);
+          if (lapTimes.length !== shownLaps) {
+            shownLaps = lapTimes.length;
+            laps.textContent = lapTimes.map((time, index) => '第 ' + (index + 1) + ' 圈 ' + clock(time)).join(' · ');
+          }
         },
         finish({ state, settings, outcome, edges, ticksPerAction, cruise }) {
           if (signal.aborted) return;
@@ -133,6 +168,7 @@ export function initializeGameLive() {
         },
       });
       if (signal.aborted) player.driver.close();
+      else applyVolume();
     } catch (error) {
       fail(error);
     } finally {

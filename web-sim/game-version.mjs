@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -63,9 +63,20 @@ export function requestedGameVersion(revision) {
 
 export function listGameVersions() {
   const names = existsSync(versions) ? readdirSync(versions) : [];
-  return [builtin, ...names.filter(name => validRevision(name) && name !== builtin)].map(revision => ({
-    revision, installed: installed(revision), compatible: compatible(revision),
-  }));
+  return [builtin, ...names.filter(name => validRevision(name) && name !== builtin)].map(revision => {
+    const ready = installed(revision);
+    let version;
+    const entry = join(directoryOf(revision), 'client/src/generated/app.js');
+    if (ready && existsSync(entry)) {
+      const file = openSync(entry, 'r');
+      try {
+        const header = Buffer.alloc(180);
+        readSync(file, header);
+        version = /KartSim v(\d+(?:\.\d+)+)/.exec(header.toString())?.[1];
+      } finally { closeSync(file); }
+    }
+    return { revision, version, installed: ready, compatible: compatible(revision) };
+  });
 }
 
 export function resolveGameImport(specifier) {

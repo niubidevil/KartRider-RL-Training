@@ -1,6 +1,5 @@
 import { clock, get, raceClock } from './shared.mjs';
-import { currentSelection, personalTime, selectionTitle } from './race-selection.mjs';
-import { loadKeyRun, playPolicy } from './race-view.mjs';
+import { selectionTitle } from './race-selection.mjs';
 
 const running = new Set(['queued', 'running', 'pausing', 'evaluating']);
 const stateText = {
@@ -39,9 +38,7 @@ function drawEvaluation(canvas, run, color, windowSize, offset) {
   const candidate = full.slice(start, start + count);
   const results = finished(candidate).map(row => row.timeMs);
   const baseline = run.baselineSummary.medianMs;
-  const personal = personalTime();
   if (Number.isFinite(baseline)) results.push(baseline);
-  if (Number.isFinite(personal)) results.push(personal);
   if (!results.length) return;
   const min = Math.min(...results) - 500;
   const max = Math.max(...results) + 500;
@@ -67,12 +64,6 @@ function drawEvaluation(canvas, run, color, windowSize, offset) {
     ctx.moveTo(bounds.left, y(baseline));
     ctx.lineTo(bounds.right, y(baseline));
     ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  if (Number.isFinite(personal)) {
-    ctx.strokeStyle = '#e97175';
-    ctx.setLineDash([4, 3]);
-    ctx.beginPath(); ctx.moveTo(bounds.left, y(personal)); ctx.lineTo(bounds.right, y(personal)); ctx.stroke();
     ctx.setLineDash([]);
   }
   const speedLabel = (row, fallback) => Number.isFinite(row?.steps) ? stepCount(row.steps) + ' 步' : Number.isFinite(row?.cruise) ? row.cruise + ' km/h' : fallback;
@@ -124,10 +115,6 @@ function evaluationCard(run, champion, index, windowSize, offset, drag) {
   title.title = run.name;
   const { completed, total, crashes } = run.candidateSummary;
   const meta = element('p', `${completed} / ${total} 完赛 · 碰撞 ${crashes} · ${stepCount(run.steps)} 步`);
-  const target = personalTime();
-  if (Number.isFinite(target) && run.candidateSummary.fastestMs !== null) {
-    meta.append(' · 比个人记录 ' + ((run.candidateSummary.fastestMs - target) / 1000).toFixed(3) + ' 秒');
-  }
   const plot = element('canvas');
   plot.width = 330;
   plot.height = 116;
@@ -157,8 +144,10 @@ function evaluationCard(run, champion, index, windowSize, offset, drag) {
 }
 
 export function initializeWorkbench(onSelect, onPause) {
-  const filters = [...document.querySelectorAll('[data-job-filter]')];
-  let filter = 'all';
+  const trackFilter = get('data-track');
+  const kartFilter = get('data-kart');
+  const matches = job => (!trackFilter.value || (job.track ?? 'village_R01') === trackFilter.value) &&
+    (!kartFilter.value || String(job.kart ?? 373) === kartFilter.value);
   let jobs = [];
   let evaluations;
   let runs = [];
@@ -172,24 +161,25 @@ export function initializeWorkbench(onSelect, onPause) {
   const panel = get('evaluation-cards');
 
   function renderCharts() {
-    const here = currentSelection();
-    const current = jobs.filter(job => job.track === here.track && job.kart === here.kart);
+    const current = jobs.filter(matches);
     const promoted = runs.find(run => run.name === champion?.name);
     const stored = new Map(runs.map(run => [run.name, run]));
-    const cards = current.filter(job => job.episodes?.length && (filter === 'all' || (filter === 'active') === running.has(job.status)))
+    const cards = current.filter(job => job.episodes?.length)
       .map(job => ({ name: job.name, active: running.has(job.status), training: true, steps: job.progress, candidate: job.episodes,
         title: selectionTitle(job) + ' · ' + displayTaskName(job.name),
         baselineSummary: stored.get(job.name)?.baselineSummary ?? {}, candidateSummary: {
           total: job.episodes.length, completed: summarizeEpisodes(job.episodes).completed, fastestMs: summarizeEpisodes(job.episodes).best,
           crashes: job.episodes.reduce((sum, row) => sum + row.crashes, 0),
         } }));
-    if (filter !== 'active') cards.push(...[promoted, ...runs.filter(run => run !== promoted)].filter(run => run && !cards.some(card => card.name === run.name)));
+    cards.push(...[promoted, ...runs.filter(run => run !== promoted)].filter(run => run && matches(run.config) && !cards.some(card => card.name === run.name)));
+    const championIndex = cards.findIndex(card => card.name === champion?.name);
+    if (championIndex > 0) cards.unshift(cards.splice(championIndex, 1)[0]);
     const more = get('chart-more');
     more.hidden = panel.hidden || cards.length <= 2;
     more.textContent = expanded ? '收起曲线' : '更多曲线';
     more.setAttribute('aria-expanded', String(expanded && !more.hidden));
     const shown = expanded ? cards : cards.slice(0, 2);
-    const key = JSON.stringify([shown, personalTime(), windowSize, offset, document.documentElement.dataset.theme]);
+    const key = JSON.stringify([shown, windowSize, offset, document.documentElement.dataset.theme]);
     if (key === evaluationKey) return;
     evaluationKey = key;
     get('evaluation-empty').hidden = Boolean(shown.length) || panel.hidden;
@@ -202,10 +192,10 @@ export function initializeWorkbench(onSelect, onPause) {
 
   function renderTasks() {
     const table = get('task-overview');
-    const visible = jobs.filter(job => filter === 'all' || (filter === 'active') === running.has(job.status));
+    const visible = jobs.filter(matches);
     get('job-count').textContent = `${visible.length} / ${jobs.length} 个任务`;
     get('task-overview-empty').hidden = Boolean(visible.length);
-    get('task-overview-empty').textContent = filter === 'active' ? '当前没有运行中的任务。' : '此视图暂无训练任务。';
+    get('task-overview-empty').textContent = '暂无符合条件的训练任务。';
     table.hidden = !visible.length;
     const models = visible.map(job => ({ job, stats: summarizeEpisodes(job.episodes ?? []), evaluation: evaluations?.get(job.name) }));
     const key = JSON.stringify(models.map(({ job, stats, evaluation }) => [job.name, job.status, job.progress, job.steps,
@@ -254,33 +244,22 @@ export function initializeWorkbench(onSelect, onPause) {
         pause.type = 'button';
         pause.addEventListener('click', async () => { pause.disabled = true; await onPause(job.name); pause.disabled = false; });
         actions.append(pause);
-      } else if (job.recoverable && ['paused', 'failed'].includes(job.status)) {
+      } else if (job.recoverable && job.policyMode === 'full' && ['paused', 'failed'].includes(job.status)) {
         const resume = element('button', '接着练');
         resume.type = 'button';
         resume.addEventListener('click', () => onSelect(job.name, true));
         actions.append(resume);
       }
-      if (evaluation?.hasPolicy) {
-        const replay = element('button', '回放');
-        replay.type = 'button';
-        replay.addEventListener('click', () => {
-          const run = evaluation.hasKeys ? loadKeyRun : playPolicy;
-          if (run) void run(job.name);
-          get('track-heading').scrollIntoView({ block: 'start' });
-        });
-        actions.append(replay);
-      }
+      const games = element('button', '单局');
+      games.type = 'button';
+      games.onclick = () => dispatchEvent(new CustomEvent('ppkdc-archive-model', { detail: job.name }));
+      actions.append(games);
       return row;
     });
     table.tBodies[0].replaceChildren(...rows);
   }
 
-  for (const button of filters) button.addEventListener('click', () => {
-    filter = button.dataset.jobFilter;
-    for (const item of filters) item.setAttribute('aria-pressed', String(item === button));
-    renderTasks();
-    renderCharts();
-  });
+  for (const filter of [trackFilter, kartFilter]) filter.addEventListener('change', () => { renderTasks(); renderCharts(); });
   get('toggle-curves').addEventListener('click', event => {
     panel.hidden = !panel.hidden;
     event.target.setAttribute('aria-pressed', String(!panel.hidden));
@@ -296,17 +275,22 @@ export function initializeWorkbench(onSelect, onPause) {
     });
   }
 
-  return (currentJobs, currentRuns, currentChampion, selection) => {
+  return (currentJobs, currentRuns, currentChampion, selection, archiveRuns) => {
     jobs = currentJobs;
     runs = currentRuns;
     champion = currentChampion;
     evaluations = new Map(runs.map(run => [run.name, run]));
     selected = selection;
-    const current = jobs.filter(job => running.has(job.status));
-    get('activity-heading').textContent = current.length ? `本机 ${current.length} 个活动任务` : '本机训练槽空闲';
-    get('activity-message').textContent = current.length
-      ? current.map(job => `${stateText[job.status]} · ${job.name}`).join(' / ')
-      : `${jobs.length} 条训练记录 · ${runs.length} 份赛程评估`;
+    for (const [filter, key, placeholder] of [[trackFilter, 'track', '全部地图'], [kartFilter, 'kart', '全部车型']]) {
+      const values = [...new Set([...jobs, ...archiveRuns].map(job => job[key]))].filter(id => id != null);
+      const signature = values.join(',');
+      if (filter.dataset.values === signature) continue;
+      filter.dataset.values = signature;
+      const value = filter.value;
+      filter.replaceChildren(new Option(placeholder, ''), ...values.map(id =>
+        new Option(selectionTitle({ [key]: id }).split(' / ')[key === 'track' ? 0 : 1] ?? id, id)));
+      filter.value = values.some(id => String(id) === value) ? value : '';
+    }
     renderTasks();
 
     renderCharts();

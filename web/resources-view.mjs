@@ -1,6 +1,23 @@
 import { get, post, request } from './shared.mjs';
 import { reloadCatalog } from './race-selection.mjs';
 
+function vehicleSeries(title) {
+  const name = title.replace(/[（(][^）)]*[）)]/g, '').trim();
+  const family = /^(?:黄金|白色|黑色|像素)?(疾影|棉花糖|尖峰|正义|马拉松|爆裂|合金)(?:$|\s|(?:SR|PRO|C1|E2|R4|Z7|HT|9|迅))/i.exec(name);
+  return family?.[1] ?? (name.replace(/\s*(?:SR|PRO|C1|E2|R4|R5|G3|G4|G5|G6|Z7|HT\+?|V1|X|9|迅)(?:[\s+_-].*)?$/i, '').trim() || name);
+}
+
+function uniqueMaps(rows) {
+  const entries = new Map();
+  for (const row of rows) {
+    const key = row.canonical ? row.canonical + '/' + row.laps : row.sourceKey || row.id;
+    const old = entries.get(key);
+    const score = item => Number(item.id === item.canonical) * 4 + Number(item.ready || item.blocked) * 2 + Number(!item.reason);
+    if (!old || score(old) < score(row)) entries.set(key, row);
+  }
+  return [...entries.values()];
+}
+
 function element(tag, text) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -13,15 +30,23 @@ export function initializeResources() {
   const status = get('resources-message');
   let view;
   let revision = 0;
+  let selectedSeries = '';
+  const previews = new Set();
+  function clearPreviews() {
+    for (const observer of previews) observer.disconnect();
+    previews.clear();
+  }
+  const versionName = row => (row.version ? 'KartSim v' + row.version : 'KartSim') + ' · ' + row.revision.slice(0, 8);
   const bytesText = bytes => (bytes / 1024 ** 2).toFixed(1) + ' MB';
 
   function showVersions(data) {
-    const summary = element('p', '正在使用 ' + data.active);
+    const current = data.versions.find(row => row.revision === data.active);
+    const summary = element('p', '正在使用 ' + (current ? versionName(current) : data.active.slice(0, 8)));
     const select = element('select');
     select.setAttribute('aria-label', '选择游戏端版本');
     for (const version of data.versions) {
       const ready = version.installed && version.compatible;
-      const option = new Option(version.revision + (version.revision === data.active ? ' · 使用中' :
+      const option = new Option(versionName(version) + (version.revision === data.active ? ' · 使用中' :
         ready ? ' · 已就绪' : ' · 待检查'), version.revision);
       option.disabled = !ready;
       select.add(option);
@@ -71,6 +96,7 @@ export function initializeResources() {
 
   function showAssets(type, rows) {
     const maps = type === 'tracks';
+    if (maps) rows = uniqueMaps(rows);
     const importLabel = element('label', maps ? '导入地图工坊地图' : '导入车型配置');
     const upload = element('input');
     upload.type = 'file';
@@ -125,13 +151,35 @@ export function initializeResources() {
         if (pageStamp === revision) for (const input of body.querySelectorAll('input, button')) input.disabled = false;
       }
     }
-    function render() {
-      const needle = filter.value.trim().toLowerCase();
-      const matched = rows.filter(row => (row.title + ' ' + row.id).toLowerCase().includes(needle));
-      count.textContent = '匹配 ' + matched.length + ' 项 · 显示 ' + Math.min(matched.length, shown) + ' 项';
-      list.replaceChildren(...matched.slice(0, shown).map(row => {
+    function card(row) {
         const item = element('li');
         const description = element('span');
+        if (maps) {
+          const photo = element('img');
+          photo.loading = 'lazy';
+          photo.alt = '';
+          photo.src = '/api/track/photo?track=' + encodeURIComponent(row.id);
+          photo.onerror = () => { photo.hidden = true; };
+          item.append(photo);
+        } else {
+          const photo = element('img');
+          photo.alt = '';
+          photo.hidden = true;
+          const provisional = element('small', row.ready ? '正在生成车图' : '安装资源后可查看车图');
+          item.append(photo, provisional);
+          if (row.ready) {
+            const observer = new IntersectionObserver(entries => {
+              if (!entries.some(entry => entry.isIntersecting)) return;
+              observer.disconnect();
+              previews.delete(observer);
+              void import('./kart-preview.mjs').then(module => module.kartSnapshot(row)).then(src => {
+                photo.src = src; photo.hidden = false; provisional.hidden = true;
+              }, () => { provisional.textContent = '车图暂不可用'; });
+            });
+            observer.observe(item);
+            previews.add(observer);
+          }
+        }
         description.append(element('strong', row.title), element('small',
           ' · ' + row.id + (row.laps ? ' · ' + row.laps + ' 圈' : '') +
           ' · ' + (row.custom ? '自定义' : bytesText(row.installedBytes) + ' / ' + bytesText(row.bytes)) +
@@ -158,8 +206,40 @@ export function initializeResources() {
         }
         item.append(description, actions);
         return item;
+    }
+    function render() {
+      clearPreviews();
+      const needle = filter.value.trim().toLowerCase();
+      const matched = rows.filter(row => (row.title + ' ' + row.id).toLowerCase().includes(needle));
+      if (maps) {
+        count.textContent = matched.length + ' 张地图';
+        list.replaceChildren(...matched.slice(0, shown).map(card));
+        more.hidden = matched.length <= shown;
+        return;
+      }
+      const series = new Map();
+      for (const row of matched) {
+        const name = row.custom ? '自定义' : vehicleSeries(row.title);
+        if (!series.has(name)) series.set(name, []);
+        series.get(name).push(row);
+      }
+      count.textContent = series.size + ' 个系列 · ' + matched.length + ' 款车型';
+      list.replaceChildren(...[...series].slice(0, shown).map(([name, models]) => {
+        const group = element('li');
+        group.className = 'series-group';
+        const toggle = element('button', name + ' · ' + models.length + ' 款');
+        toggle.setAttribute('aria-expanded', String(selectedSeries === name));
+        toggle.onclick = () => { selectedSeries = selectedSeries === name ? '' : name; render(); };
+        group.append(toggle);
+        if (selectedSeries === name) {
+          const cards = element('ul');
+          cards.className = 'resource-list model-cards';
+          cards.append(...models.map(card));
+          group.append(cards);
+        }
+        return group;
       }));
-      more.hidden = matched.length <= shown;
+      more.hidden = series.size <= shown;
     }
     filter.addEventListener('input', () => { shown = 25; render(); });
     more.addEventListener('click', () => { shown += 25; render(); });
@@ -195,6 +275,7 @@ export function initializeResources() {
   }
 
   async function load(page) {
+    clearPreviews();
     view = page;
     const stamp = ++revision;
     title.textContent = { 'resources-client': '网页游戏端', 'resources-tracks': '地图', 'resources-vehicles': '车型' }[view];
@@ -218,6 +299,6 @@ export function initializeResources() {
 
   addEventListener('ppkdc-page', event => {
     if (event.detail.startsWith('resources-')) void load(event.detail);
-    else revision += 1;
+    else { clearPreviews(); revision += 1; }
   });
 }

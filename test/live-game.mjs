@@ -92,16 +92,18 @@ function capture(race, selection) {
   race.onEdges = (frame, updates) => edges.push(...updates.map(input => [frame, input.action, Number(input.down)]));
   const visited = new Map();
   let step = race.state();
+  let firstCrossing = step.lap === 1 ? step.timeMs : undefined;
   while (!step.finished && step.timeMs < 480_000) {
     if (!visited.has(step.lap)) visited.set(step.lap, new Set());
     visited.get(step.lap).add(step.section);
     step = race.followCourse(0, 150);
+    if (step.lap === 1 && firstCrossing === undefined) firstCrossing = step.timeMs;
   }
   assert.ok(step.finished, selection.track);
   assert.equal(step.lap, selection.laps + 1);
   for (let lap = 1; lap <= selection.laps; lap += 1) assert.equal(visited.get(lap).size, race.road.sections.length);
-  return { ...keyRecording({ ...selection, engineGrade: race.engineGrade, startBoost: false, nitroInventory: false },
-    edges, 'finished', step.timeMs), stage: 'practice', crashes: step.crashes, section: step.section };
+  return { firstCrossing, record: { ...keyRecording({ ...selection, engineGrade: race.engineGrade, startBoost: false, nitroInventory: false },
+    edges, 'finished', step.timeMs), stage: 'practice', crashes: step.crashes, section: step.section } };
 }
 
 try {
@@ -135,7 +137,8 @@ try {
     const vehicleData = vehicle.custom ? { spec: vehicle.physics, visual: vehicle.visual, dimensions: vehicle.dimensions } : undefined;
     const race = await createRace(await loadNodeRoad(id), kart, { vehicleData });
     let record;
-    try { record = capture(race, selection); } finally { race.dispose(); }
+    let firstCrossing;
+    try { ({ record, firstCrossing } = capture(race, selection)); } finally { race.dispose(); }
     await writeFile(join(area, id + '.json'), JSON.stringify(record));
     const response = await fetch(origin + '/api/records', {
       method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(record),
@@ -211,6 +214,15 @@ try {
     const playbackWallTime = performance.now() - start;
     assert.deepEqual(result, { finished: true, laps: selection.laps, completedLaps: selection.laps, section: record.section,
       elapsedMs: record.durationMs, crashes: record.crashes, matches: true });
+    const lapTimes = [...(await page.locator('#live-laps').textContent()).matchAll(/第 \d+ 圈 ([\d.]+) 秒/g)]
+      .map(match => Math.round(Number(match[1]) * 1000));
+    assert.equal(lapTimes.length, selection.laps);
+    assert.equal(lapTimes.reduce((total, time) => total + time, 0), record.durationMs - firstCrossing);
+    const originalBestLap = await page.evaluate(() =>
+      document.querySelector('#game-scene').contentWindow.__kartRenderQaApp.session.lifecycle.bestLapMs);
+    assert.equal(Math.min(...lapTimes), originalBestLap);
+    assert.ok(await page.locator('#live-map').evaluate(canvas =>
+      canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((value, index) => index % 4 === 3 && value > 0)));
     await page.waitForFunction(({ duration, crashes }) => {
       const game = document.querySelector('#game-scene').contentWindow.__kartRenderQaApp;
       const card = game?.presenter.currentRaceStage?.ui?.result?.values;
@@ -222,6 +234,8 @@ try {
     console.log(id, JSON.stringify(result), 'native TimeAttackStage, HUD and result',
       'replay seconds', (playbackWallTime / 1000).toFixed(1));
     if (process.env.PPKDC_NATIVE_TRACE_ASSETS === '1') console.log('Native assets:', [...nativeAssets].sort().join(', '));
+    await page.locator('#stop-3d').click();
+    assert.equal(await page.locator('#live-theater').isVisible(), false);
   }
 } finally {
   await browser?.close();

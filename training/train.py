@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 from time import perf_counter
+from uuid import uuid4
 
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
@@ -26,17 +27,19 @@ def emit(event, **fields):
 
 
 class Progress(BaseCallback):
-    def __init__(self, record_directory=None, environment=None):
+    def __init__(self, record_directory=None, environment=None, attempt=None):
         super().__init__()
         self.episodes = []
         self.record_directory = record_directory
         self.environment = environment
+        self.attempt = attempt or uuid4().hex[:8]
 
     def _on_step(self):
         for info in self.locals["infos"]:
             if info["outcome"] != "running":
+                recording = f"train-{self.num_timesteps:012d}-{self.attempt}"
                 if self.record_directory is not None:
-                    save_json(self.record_directory / f"train-{self.num_timesteps:012d}.json",
+                    save_json(self.record_directory / (recording + ".json"),
                               race_record(self.environment, info, "training", self.num_timesteps))
                 self.episodes.append({
                     "steps": self.num_timesteps, "outcome": info["outcome"],
@@ -44,7 +47,7 @@ class Progress(BaseCallback):
                     "reward": info["episode"]["r"],
                     "laps": self.environment.lap_target if self.environment is not None else None,
                     "raceMode": self.environment.race_mode if self.environment is not None else None,
-                    "raceRecord": f"train-{self.num_timesteps:012d}" if self.record_directory is not None else None,
+                    "raceRecord": recording if self.record_directory is not None else None,
                     "telemetry": info['telemetry'], "rewardComponents": info['rewardComponents'],
                 })
         return True
@@ -250,17 +253,18 @@ def execute(args):
         update_started = perf_counter()
         spent = config.get('updateSeconds', 0)
         stop = config.get('stopReason')
+        attempt = uuid4().hex[:8]
         while fixed or model.num_timesteps < config["targetSteps"]:
             if stop:
                 break
-            progress = Progress(records_dir, environment)
+            progress = Progress(records_dir, environment, attempt)
             model.learn(rollout, callback=progress, reset_num_timesteps=False)
             periodic = settings['evaluationInterval']
             if periodic and (model.num_timesteps - config['startSteps']) % periodic == 0:
                 probe = KartSimEnvironment(mode=mode, track=track, kart=kart, settings=settings)
                 try:
                     result = evaluate(probe, model, 150, qualification=True, capture=True)
-                    save_json(records_dir / f"probe-{model.num_timesteps:012d}.json",
+                    save_json(records_dir / f"probe-{model.num_timesteps:012d}-{attempt}.json",
                               race_record(probe, result, 'evaluation', model.num_timesteps))
                 finally:
                     probe.close()
@@ -309,7 +313,7 @@ def execute(args):
             records = []
             for index, speed in enumerate(speeds, start=1):
                 race = evaluate(environment, driver, speed, qualification, capture=True)
-                index_name = f'{prefix}-{index:03d}'
+                index_name = f'{prefix}-{model.num_timesteps:012d}-{index:03d}-{attempt}'
                 record = race_record(environment, race, stage, model.num_timesteps)
                 save_json(records_dir / (index_name + '.json'), record)
                 records.append(record)
@@ -345,7 +349,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--qualification", action="store_true")
     parser.add_argument("--cores", type=int, choices=range(1, 9), default=1)
-    parser.add_argument("--policy-mode", choices=("speed", "full"), default="speed")
+    parser.add_argument("--policy-mode", choices=("speed", "full"), default="full")
     parser.add_argument("--track", default=DEFAULT_TRACK)
     parser.add_argument("--kart", type=int, default=DEFAULT_KART)
     parser.add_argument("--pause-at", type=int)

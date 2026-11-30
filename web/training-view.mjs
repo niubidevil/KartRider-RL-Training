@@ -1,4 +1,3 @@
-import { loadKeyRun, playPolicy } from './race-view.mjs';
 import { clock, get, post, raceClock, request } from './shared.mjs';
 import { initializeWorkbench, summarizeEpisodes } from './workbench.mjs';
 import { currentSelection, selectionReady, selectionTitle, selectRace, updateTrackStats } from './race-selection.mjs';
@@ -24,6 +23,44 @@ let refreshVersion = 0;
 const parameterFields = new Map();
 const rewardLabels = { progress: '进度', time: '耗时', crash: '碰撞', finish: '完赛', stall: '停滞',
   drift: '漂移', nitro: '氮气加速', instant: '瞬时加速' };
+
+function appendRaceRow(row, selection, summary, time) {
+  const photo = document.createElement('img');
+  photo.alt = '';
+  photo.loading = 'lazy';
+  photo.src = '/api/track/photo?track=' + encodeURIComponent(selection.track);
+  photo.addEventListener('error', () => { photo.hidden = true; });
+  const label = document.createElement('strong');
+  label.textContent = selectionTitle(selection);
+  const details = document.createElement('small');
+  details.textContent = summary;
+  const info = document.createElement('div');
+  info.append(label, details);
+  row.append(photo, info);
+  if (Number.isFinite(time)) {
+    const score = document.createElement('strong');
+    score.className = 'result-time';
+    score.textContent = raceClock(time);
+    row.append(score);
+  }
+}
+
+function renderStages(jobs) {
+  const list = get('current-stage');
+  const relevant = jobs.filter(job => active.has(job.status));
+  const rows = relevant.length ? relevant : jobs.slice(0, 8);
+  const signature = JSON.stringify(rows.map(job => [job.name, job.status, job.progress, job.bestEpisode, job.episodes.at(-1)]));
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  list.replaceChildren(...rows.map(job => {
+    const row = document.createElement('li');
+    const last = job.episodes.at(-1);
+    appendRaceRow(row, job, [labels[job.status], job.progress + ' 步', '最近 ' + clock(last?.timeMs),
+      '最快 ' + clock(job.bestEpisode?.timeMs)].join(' · '));
+    return row;
+  }));
+  if (!rows.length) list.append(Object.assign(document.createElement('li'), { textContent: '暂无训练进度。' }));
+}
 
 function configureForm() {
   const groups = new Map();
@@ -58,7 +95,7 @@ function configureForm() {
       label.classList.add('wide');
     }
     parameterFields.set(key, input);
-    groups.get(rule.group).append(label);
+    if (!['trainingCruises', 'speedTicks'].includes(key)) groups.get(rule.group).append(label);
   }
   setSettings(defaults);
   const syncSteps = () => {
@@ -74,11 +111,67 @@ function configureForm() {
   return syncSteps;
 }
 
+function configurePlayerOptions(syncSteps) {
+  const mode = get('parameter-mode');
+  const easy = get('player-options');
+  const reflect = [];
+  const groups = [
+    ['圈速', '越偏向冲成绩，AI 越愿意冒险抢时间。', ['先跑完', '均衡', '冲成绩'],
+      [{ timePenalty: 0.18, finishReward: 25 }, { timePenalty: 0.35, finishReward: 15 }, { timePenalty: 0.85, finishReward: 15 }]],
+    ['碰撞', '越重视少撞墙，AI 越在意干净过弯。', ['宽容', '一般', '严格'],
+      [{ crashPenalty: 1.5 }, { crashPenalty: 3 }, { crashPenalty: 8 }]],
+    ['漂移', '只给真正发生的漂移加分。', ['自由发挥', '鼓励漂移', '多练漂移'],
+      [{ driftReward: 0 }, { driftReward: 0.08 }, { driftReward: 0.25 }]],
+    ['加速', '用上氮气才加分。', ['自由发挥', '鼓励用氮气', '多练氮气'],
+      [{ nitroReward: 0 }, { nitroReward: 0.12 }, { nitroReward: 0.35 }]],
+  ];
+  for (const [index, [title, help, choices, values]] of groups.entries()) {
+    const label = document.createElement('label');
+    const select = document.createElement('select');
+    const name = document.createElement('span');
+    name.id = 'player-option-name-' + index;
+    name.textContent = title;
+    select.setAttribute('aria-labelledby', name.id);
+    select.replaceChildren(...choices.map((choice, index) => new Option(choice, index)));
+    const custom = new Option('沿用专业设置', 'custom');
+    custom.disabled = true;
+    select.add(custom);
+    reflect.push(() => {
+      const selected = values.findIndex(preset => Object.entries(preset).every(([key, value]) =>
+        parameterFields.get(key).valueAsNumber === value));
+      select.value = selected >= 0 ? selected : 'custom';
+    });
+    select.selectedIndex = title === '圈速' || title === '碰撞' ? 1 : 0;
+    const note = document.createElement('small');
+    note.id = 'player-option-help-' + index;
+    note.textContent = help;
+    select.setAttribute('aria-describedby', note.id);
+    select.addEventListener('change', () => {
+      for (const [key, value] of Object.entries(values[select.selectedIndex])) parameterFields.get(key).value = value;
+      if (title === '加速' && select.selectedIndex && !form.elements.resume.value) parameterFields.get('nitroInventory').checked = true;
+      syncSteps();
+    });
+    label.append(name, select, note);
+    easy.append(label);
+  }
+  const show = () => {
+    const simple = mode.value === 'simple';
+    easy.hidden = !simple;
+    if (simple) for (const sync of reflect) sync();
+    for (const part of form.querySelectorAll('[data-pro]')) part.hidden = simple || part.hasAttribute('data-manual-field') && page === 'training-fixed';
+  };
+  mode.addEventListener('change', show);
+  addEventListener('ppkdc-parameters', show);
+  addEventListener('ppkdc-page', show);
+  show();
+}
+
 function setSettings(settings) {
   for (const [key, input] of parameterFields) {
     if (input.type === 'checkbox') input.checked = settings[key];
     else input.value = Array.isArray(settings[key]) ? settings[key].join(', ') : settings[key];
   }
+  dispatchEvent(new Event('ppkdc-parameters'));
 }
 
 function plot(episodes) {
@@ -151,7 +244,7 @@ function showJob(job) {
   get('step-rate').textContent = Number.isFinite(job?.stepsPerSecond) ? job.stepsPerSecond.toFixed(1) + ' 步/秒' : '—';
   get('session-time').textContent = Number.isFinite(job?.sessionSeconds) ? job.sessionSeconds.toFixed(1) + ' 秒' : '—';
   get('pause').disabled = job?.status !== 'running' || job.remote;
-  get('continue').disabled = !job?.recoverable || job.versionReady === false || !['paused', 'failed'].includes(job.status);
+  get('continue').disabled = !job?.recoverable || job.versionReady === false || !['paused', 'failed'].includes(job.status) || job.policyMode !== 'full';
   get('resume-rate').disabled = get('continue').disabled || Boolean(job?.fixedInterval);
   get('append-steps').disabled = get('continue').disabled || Boolean(job?.fixedInterval);
   get('append-steps').step = job?.settings?.nSteps ?? 256;
@@ -168,8 +261,6 @@ function showJob(job) {
   const recent = job?.episodes.at(-1);
   const samples = job?.episodes ?? [];
   const statistics = summarizeEpisodes(samples);
-  get('current-stage').textContent = job ? job.name + ' · ' + labels[job.status] +
-    ' · 最近一场 ' + clock(recent?.timeMs) + ' · 本阶段最快 ' + clock(job.bestEpisode?.timeMs ?? statistics.best) : '目前没有训练记录。';
   get('job-finishes').textContent = samples.length ? statistics.completed + ' / ' + samples.length : '—';
   get('job-best').textContent = clock(statistics.best);
   get('chart-task').textContent = job ? job.name + ' · 最近 ' + samples.length + ' 场采样' : '';
@@ -219,8 +310,7 @@ function showTasks(jobs, workers, remoteEnabled) {
   const busy = jobs.some(job => !job.remote && active.has(job.status));
   const online = workers.filter(worker => worker.online);
   const used = online.filter(worker => worker.busy).length + Number(busy);
-  get('worker-status').textContent = used + ' / ' + (online.length + 1) + ' 占用';
-  get('worker-state').textContent = used ? '训练机运行中' : '训练机空闲';
+  get('worker-state').textContent = used ? '训练中' : '已连接';
   const field = form.elements.workerId;
   field.closest('label').hidden = !remoteEnabled;
   const signature = JSON.stringify(workers.map(({ id, display, online, busy }) => [id, display, online, busy]));
@@ -257,7 +347,7 @@ function showRuns(runs, champion, champions = {}) {
   const source = form.elements.resume;
   const selection = source.value;
   source.replaceChildren(new Option('从零训练', ''));
-  for (const run of runs.filter(run => run.hasPolicy)) {
+  for (const run of runs.filter(run => run.hasPolicy && run.config?.policyMode === 'full')) {
     const option = new Option(run.name, run.name);
     option.dataset.mode = run.config?.policyMode ?? 'speed';
     option.dataset.settings = JSON.stringify(run.config?.settings ?? {});
@@ -274,16 +364,6 @@ function showRuns(runs, champion, champions = {}) {
       clock(result.medianMs), result.crashes,
     ]) row.insertCell().textContent = value;
     const actions = row.insertCell();
-    const launch = document.createElement('button');
-    launch.textContent = '俯视跑（2D）';
-    launch.disabled = !run.hasPolicy;
-    launch.setAttribute('aria-label', '俯视跑 ' + run.name);
-    launch.addEventListener('click', () => {
-      location.hash = 'live';
-      if (playPolicy) void playPolicy(run.name);
-      else get('race-status').textContent = '请等待赛道载入完成。';
-    });
-    actions.append(launch);
     if (run.hasPolicy) {
       const live = document.createElement('button');
       live.type = 'button';
@@ -301,15 +381,6 @@ function showRuns(runs, champion, champions = {}) {
     games.textContent = '单局记录';
     games.addEventListener('click', () => dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: run.name })));
     actions.append(games);
-    if (run.hasKeys) {
-      const replay = document.createElement('button');
-      replay.textContent = '回放最佳场';
-      replay.addEventListener('click', () => {
-        location.hash = 'live';
-        if (loadKeyRun) void loadKeyRun(run.name);
-      });
-      actions.append(replay);
-    }
     const outcomes = result.outcomes ?? {};
     const sections = run.slowerSections ?? [];
     const score = run.candidate.find(race => race.timeMs === result.fastestMs) ?? run.candidate.at(-1);
@@ -338,8 +409,8 @@ function showRuns(runs, champion, champions = {}) {
     summary.textContent = '下载';
     download.append(summary);
     for (const [file, label] of [
-      ['policy.zip', '训练档'], ['evaluation.json', '评估数据'],
-      ...(run.hasPolicy ? [['policy.onnx', 'ONNX 模型'], ['policy.json', '推理参数']] : []),
+      ['evaluation.json', '评估数据'],
+      ...(run.hasPolicy ? [['policy.zip', '训练档'], ['policy.onnx', 'ONNX 模型'], ['policy.json', '推理参数']] : []),
       ...(run.hasKeys ? [['keys.json', '导出全部评估按键']] : []),
     ]) {
       const link = document.createElement('a');
@@ -378,7 +449,6 @@ export function initializeTraining() {
   setTheme();
   theme.addEventListener('change', setTheme);
   get('demo-preset').addEventListener('click', () => {
-    form.elements.policyMode.value = 'full';
     form.elements.resume.value = '';
     setSettings({ ...defaults, engineGrade: 9, fullTicks: 1, instant: true, startBoost: true, nitroInventory: true,
       demoEpochs: 3, driftReward: 0.08, nitroReward: 0.1, instantReward: 0.1 });
@@ -409,7 +479,7 @@ export function initializeTraining() {
       showRuns([], null);
     }
     try {
-      const { jobs, runs, champion, champions, workers, host, migrationHeld, remoteEnabled, trackStats, bestRaces } =
+      const { jobs, runs, archiveRuns, champion, champions, workers, host, migrationHeld, remoteEnabled, trackStats, bestRaces } =
         await (await request('/api/status?' + query)).json();
       if (version !== refreshVersion) return;
       loadedSelection = query;
@@ -422,11 +492,10 @@ export function initializeTraining() {
         standings.dataset.signature = signature;
         standings.replaceChildren(...records.map(record => {
           const row = document.createElement('li');
-          row.textContent = selectionTitle(record) + ' · ' + raceClock(record.time) +
-            (record.laps ? ' · ' + record.laps + ' 圈' : ' · 圈数未记录') +
+          appendRaceRow(row, record, (record.laps ? record.laps + ' 圈' : '圈数未记录') +
             (record.raceMode === 'timed-practice' ? ' · 独立计时' : '') +
             (record.gameRevision ? ' · ' + record.gameRevision.slice(0, 8) : '') + ' · ' +
-            (record.source ?? record.run ?? '本机记录') + ' ';
+            (record.source ?? record.run ?? '本机记录'), record.time);
           if (record.recordId) {
             const games = document.createElement('button');
             games.type = 'button';
@@ -439,9 +508,11 @@ export function initializeTraining() {
           return row;
         }));
       }
+      renderStages(jobs);
       showTasks(jobs, workers ?? [], remoteEnabled);
+      dispatchEvent(new CustomEvent('ppkdc-archive-status', { detail: { jobs, archiveRuns: archiveRuns ?? [] } }));
       showRuns(runs, champion, champions);
-      showWorkbench(jobs, runs, champion, selectedTask);
+      showWorkbench(jobs, runs, champion, selectedTask, archiveRuns ?? []);
       get('migration-hold').hidden = !migrationHeld;
       submit.disabled ||= submitting || migrationHeld || !selectionReady();
       if (migrationHeld) {
@@ -484,7 +555,7 @@ export function initializeTraining() {
         fixedInterval: fixed ? fields.checkpointInterval.valueAsNumber : 0,
         learningRate: fields.learningRate.valueAsNumber, resume: fields.resume.value,
         cores: fields.cores.valueAsNumber, qualification: !fixed && fields.qualification.checked,
-        workerId: fixed ? '' : fields.workerId.value, policyMode: fields.policyMode.value, settings, seeds,
+        workerId: fixed ? '' : fields.workerId.value, policyMode: 'full', settings, seeds,
         ...currentSelection(),
       });
       selectedId = name;
@@ -526,7 +597,6 @@ export function initializeTraining() {
   form.elements.resume.addEventListener('change', event => {
     const option = event.target.selectedOptions[0];
     const mode = option?.dataset.mode;
-    if (mode) form.elements.policyMode.value = mode;
     if (mode) {
       setSettings({ ...defaults, ...JSON.parse(option.dataset.settings ?? '{}'), demoEpochs: 0 });
       syncSteps();
@@ -552,5 +622,6 @@ export function initializeTraining() {
     setTimeout(poll, 1500);
   }
   void poll();
+  configurePlayerOptions(syncSteps);
   return refresh;
 }

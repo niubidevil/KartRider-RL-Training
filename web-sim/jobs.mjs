@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
   closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync,
-  renameSync, unlinkSync, writeFileSync,
+  renameSync, unlinkSync, writeFileSync, lstatSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { defaultSelection, requireSelection, sameSelection, selectionOf } from './race-catalog.mjs';
@@ -45,7 +45,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     return '';
   }
 
-  function inspect(job) {
+  function inspect(job, omitted = () => false) {
     const logPath = join(stateDir, job.name + '.log');
     const log = existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
     const events = [];
@@ -103,7 +103,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       versionReady: currentVersion(job), queueProblem,
       stepsPerSecond: metrics?.stepsPerSecond, sessionSeconds: metrics?.sessionSeconds,
       episodes: episodes.slice(-120),
-      bestEpisode: episodes.filter(event => event.outcome === 'finished')
+      bestEpisode: episodes.filter(event => event.outcome === 'finished' &&
+        !omitted(event.raceRecord && 'local~' + job.name + '~' + event.raceRecord))
         .reduce((best, race) => !best || race.timeMs < best.timeMs ? race : best, null),
       periodic: events.filter(event => event.event === 'periodic').slice(-120),
       demonstration: events.findLast(event => event.event === 'demonstration'),
@@ -114,10 +115,10 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     };
   }
 
-  function list() {
+  function list(omitted) {
     return readdirSync(stateDir, { withFileTypes: true })
       .filter(entry => entry.isFile() && entry.name.endsWith('.json') && validRunName(entry.name.slice(0, -5)))
-      .map(entry => inspect(JSON.parse(readFileSync(join(stateDir, entry.name), 'utf8'))))
+      .map(entry => inspect(JSON.parse(readFileSync(join(stateDir, entry.name), 'utf8')), omitted))
       .sort((a, b) => b.name.localeCompare(a.name));
   }
 
@@ -198,7 +199,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       return existsSync(path) ? path : null;
     },
     start(values, requestedName) {
-      const { steps, seed, learningRate, resume = '', cores = 1, qualification = false, policyMode = 'speed', fixedInterval = 0 } = values;
+      const { steps, seed, learningRate, resume = '', cores = 1, qualification = false, policyMode = 'full', fixedInterval = 0 } = values;
       const settings = validateSettings(values.settings);
       const seeds = values.seeds?.length ? values.seeds : [seed];
       if (!Array.isArray(seeds) || !seeds.length || seeds.length > 8 || new Set(seeds).size !== seeds.length ||
@@ -211,7 +212,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
           steps * seeds.length > settings.groupStepBudget ||
           !Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32 || !validRate(learningRate) ||
           !Number.isInteger(cores) || cores < 1 || cores > 8 || typeof qualification !== 'boolean' ||
-          !['speed', 'full'].includes(policyMode) ||
+          policyMode !== 'full' ||
           (resume !== '' && (!validRunName(resume) || !existsSync(join(runDirectory(resume), 'policy.zip'))))) {
         throw new TypeError('检查步数、随机种子、学习率、核心数及来源模型。');
       }
@@ -221,10 +222,6 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       if (settings.demoEpochs && (policyMode !== 'full' || resume || selection.track !== 'village_R01' ||
           selection.kart !== 1587 || contract(settings, 'full') !== '9/1/true/true/true')) {
         throw new TypeError('按键模仿仅用于城镇高速公路 / 疾影 迅，从零开始、引擎 9、全控 1 帧并开启瞬时加速。');
-      }
-      if (qualification && policyMode === 'speed' && settings.trainingCruises.some(speed =>
-        Number.isInteger(speed) && speed >= 137 && speed <= 160 && !defaults.trainingCruises.includes(speed))) {
-        throw new TypeError('训练巡航速度与 20 场资格评估的留出条件重叠。');
       }
       if (resume) {
         const manifest = join(runDirectory(resume), 'policy.json');
@@ -255,6 +252,19 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
         }
       }
       return { ...launch(job, false), queued: seeds.length - 1 };
+    },
+    removeModel(name) {
+      if (!validRunName(name)) throw new TypeError('模型编号无效。');
+      const dir = runDirectory(name);
+      if (!existsSync(dir) || !lstatSync(dir).isDirectory()) return false;
+      const source = existsSync(jobFile(name)) ? JSON.parse(readFileSync(jobFile(name), 'utf8')) : null;
+      if (source?.queued || processExists(source?.pid) || list().some(job =>
+        job.resume === name && ['queued', 'running', 'pausing', 'evaluating'].includes(job.status))) {
+        throw conflict('该模型正在使用，请先结束相关训练。');
+      }
+      const files = ['checkpoint.zip', 'policy.zip', 'policy.json', 'policy.onnx'].map(file => join(dir, file)).filter(existsSync);
+      for (const file of files) unlinkSync(file);
+      return Boolean(files.length);
     },
     update(name, action, values) {
       if (!validRunName(name) || !existsSync(jobFile(name))) throw Object.assign(new Error('任务不存在。'), { statusCode: 404 });

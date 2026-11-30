@@ -3,7 +3,7 @@ import { request } from './shared.mjs';
 globalThis.ppkdcLocalRace = true;
 
 async function loadRace(track, kart, missing = new Set(), onHalt = () => {}) {
-  const [{ Sw }, { loadLegacyResourceBundle }, { installLanguagePicker }, { registerTrackMetadata },
+  const [{ Sw, Qc }, { loadLegacyResourceBundle }, { installLanguagePicker }, { registerTrackMetadata },
     { customTrackPath, registerCustomMap }, { ppkdcTrackMapOps }, { timedPracticeRoads }, { findTrackChoice }] = await Promise.all([
     import('../.runtime/KartSim-main/client/src/generated/library.js'),
     import('../.runtime/KartSim-main/client/src/resources/legacy-adapter.ts'),
@@ -102,7 +102,12 @@ async function loadRace(track, kart, missing = new Set(), onHalt = () => {}) {
   if (kart.custom) await mountCustomKart(app, kart);
   // The embedded viewer skips KartSim's normal startup, which dismisses this overlay.
   app.hud.finishLoading();
-  return app;
+  return { app, setVolume(level) {
+    if (app.audio.context) {
+      Qc(app.audio.context, { ...app.gameOptions, bgmEnabled: level > 0, fxEnabled: level > 0, bgmVolume: level, fxVolume: level });
+      if (level > 0 && app.audio.context.state === 'suspended') void app.audio.context.resume().catch(() => {});
+    }
+  } };
 }
 
 async function mountCustomKart(app, kart) {
@@ -148,8 +153,9 @@ async function play(track, kart, identity, source, callbacks) {
     };
     const vehicleData = kart.custom ? { spec: kart.physics, visual: kart.visual, dimensions: kart.dimensions } : undefined;
     race = await createRace(road, kart.id, { ...settings, vehicleData });
-    const app = await loadRace(track, kart, missing, callbacks.fail);
-    controller = driveNativeRace(app, race, settings, { ...callbacks, record: source.record, policy,
+    const { app, setVolume } = await loadRace(track, kart, missing, callbacks.fail);
+    callbacks.ready?.(road);
+    controller = driveNativeRace(app, race, settings, { ...callbacks, record: source.record, policy, setVolume,
       finish: result => callbacks.finish({ ...result, settings: { engineGrade: race.engineGrade,
         startBoost: race.startBoost, nitroInventory: race.nitroInventory }, ticksPerAction: policy?.metadata.ticksPerAction,
       }),

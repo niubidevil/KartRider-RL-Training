@@ -14,16 +14,32 @@ import { allTracks, allVehicles, defaultSelection, trackById, vehicleById, track
 import { createRace, decodeSelectedTrack } from './kartsim.mjs';
 import { loadNodeRoad } from './load-node.mjs';
 import { archiveReader } from './archive-files.mjs';
-import { gameRevision } from './game-version.mjs';
+import { gameRevision, gameRoot } from './game-version.mjs';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { upstreamAssetBytes } from './original-resources.mjs';
 import { assetPresent, assetsManifest, hashValue, installedAsset, needsResourceCheck, registry, resourceFile, resourceId,
-  trackFiles, vehicleFiles, writeRegistry } from './resource-state.mjs';
+  trackFiles, vehicleFiles, vehicleIdentity, writeRegistry } from './resource-state.mjs';
 
 const groups = {
   tracks: { list: allTracks, get: trackById, dependencies: trackFiles, availability: trackAvailability },
   vehicles: { list: allVehicles, get: value => vehicleById(Number(value)), dependencies: vehicleFiles,
     availability: vehicleAvailability },
 };
+function readDuplicateGroups() {
+  try {
+    const { groups } = JSON.parse(readFileSync(join(gameRoot, 'client/src/resources/track-duplicates.json'), 'utf8'));
+    return Array.isArray(groups) ? groups : [];
+  } catch (error) {
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return [];
+    throw error;
+  }
+}
+const duplicateGroups = readDuplicateGroups();
+const canonicalTracks = new Map(duplicateGroups.flatMap(group =>
+  [group.canonicalId, ...group.aliasIds].map(id => [id.toLowerCase(), group.canonicalId])));
+const assetRepository = process.env.PPKDC_ASSET_GITHUB ?? 'kbl13350/KartSim';
+const assetRef = process.env.PPKDC_ASSET_GITHUB_REF ?? gameRevision;
 
 function group(type) {
   if (!Object.hasOwn(groups, type)) throw new TypeError('未知的资源类型。');
@@ -39,6 +55,9 @@ export function listManagedResources(type) {
     const reason = methods.availability(item);
     return {
       id: item.id, title: item.title, laps: item.laps, custom: Boolean(item.custom), reason,
+      ...(type === 'vehicles' ? { contentHash: vehicleIdentity(item) } : {}),
+      ...(type === 'tracks' && !item.custom ? { canonical: canonicalTracks.get(item.id.toLowerCase()),
+        sourceKey: [item.archive, item.path, item.mode, item.laps, item.practice].join('/') } : {}),
       blocked: registry().blocked[type].includes(item.id),
       needsCheck: needsResourceCheck(type, item, files),
       ready: !reason && missing.length === 0, missing, files,
@@ -93,7 +112,10 @@ export async function importContainer(name, input) {
 async function fetchAsset(name, markPending) {
   const info = assetsManifest().get(name);
   if (assetPresent(name) && await verifyFile(installedAsset(name), info)) return;
-  const upstream = 'https://media.githubusercontent.com/media/kbl13350/KartSim/' + gameRevision + '/mirror/p3553/';
+  if (!/^[\w.-]+\/[\w.-]+$/.test(assetRepository) || !/^[\w-][\w.-]*$/.test(assetRef)) {
+    throw new TypeError('GitHub 资源仓库或版本引用无效。');
+  }
+  const upstream = 'https://media.githubusercontent.com/media/' + assetRepository + '/' + assetRef + '/mirror/p3553/';
   await saveAsset(name, Readable.from(upstreamAssetBytes(info, upstream), { objectMode: false }), markPending);
 }
 
