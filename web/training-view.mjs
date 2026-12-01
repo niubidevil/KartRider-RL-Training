@@ -622,6 +622,7 @@ export function initializeTraining() {
     setTimeout(poll, 1500);
   }
   void poll();
+  addEventListener('ppkdc-archive-changed', () => void refresh());
   configurePlayerOptions(syncSteps);
   return refresh;
 }

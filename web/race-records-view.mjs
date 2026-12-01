@@ -96,6 +96,12 @@ export function initializeRaceRecords() {
   addEventListener('ppkdc-page', event => {
     if (event.detail === 'live' && !records.length && !loading) void load();
   });
+  addEventListener('ppkdc-archive-changed', ({ detail }) => {
+    if (detail.kind !== 'records') return;
+    records = [];
+    if (select.value === detail.id) select.value = '';
+    if (document.documentElement.dataset.page === 'live') void load();
+  });
   addEventListener('ppkdc-record-run', event => {
     activeRun = event.detail.run ?? event.detail;
     offset = 0;

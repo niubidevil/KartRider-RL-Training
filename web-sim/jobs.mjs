@@ -11,7 +11,10 @@ import { gameRevision } from './game-version.mjs';
 import { pinnedGameRevision } from './recording-format.mjs';
 
 export const validRunName = name => typeof name === 'string' && /^[a-z0-9][a-z0-9_-]{0,100}$/i.test(name);
+export const sameModelId = (left, right) => validRunName(left) && validRunName(right) &&
+  left.toLowerCase() === right.toLowerCase();
 const validRate = rate => Number.isFinite(rate) && rate >= 0.000001 && rate <= 0.01;
+const modelFiles = new Set(['checkpoint.zip', 'policy.zip', 'policy.json', 'policy.onnx']);
 
 function writeJson(path, data) {
   const temporary = path + '.' + randomUUID() + '.tmp';
@@ -39,6 +42,11 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
   const runDirectory = name => join(runs, name);
   const currentVersion = job => (job.gameRevision ?? pinnedGameRevision) === gameRevision;
 
+  function filesForModel(name) {
+    const dir = runDirectory(name);
+    if (!existsSync(dir) || !lstatSync(dir).isDirectory()) return [];
+    return readdirSync(dir, { withFileTypes: true }).filter(file => file.isFile() && modelFiles.has(file.name)).map(file => file.name);
+  }
   function selectionError(job) {
     if (!currentVersion(job)) return '请切换至训练任务所用的游戏端版本。';
     try { requireSelection(job); } catch (error) { return error.message; }
@@ -253,18 +261,26 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       }
       return { ...launch(job, false), queued: seeds.length - 1 };
     },
+    models() {
+      if (!existsSync(runs)) return [];
+      return readdirSync(runs, { withFileTypes: true }).flatMap(entry => {
+        if (!entry.isDirectory() || !validRunName(entry.name)) return [];
+        const files = filesForModel(entry.name);
+        return files.length ? [{ name: entry.name, hasModel: true, recoverable: files.includes('checkpoint.zip') }] : [];
+      });
+    },
     removeModel(name) {
       if (!validRunName(name)) throw new TypeError('模型编号无效。');
       const dir = runDirectory(name);
-      if (!existsSync(dir) || !lstatSync(dir).isDirectory()) return false;
+      const files = filesForModel(name);
+      if (!files.length) return false;
       const source = existsSync(jobFile(name)) ? JSON.parse(readFileSync(jobFile(name), 'utf8')) : null;
       if (source?.queued || processExists(source?.pid) || list().some(job =>
-        job.resume === name && ['queued', 'running', 'pausing', 'evaluating'].includes(job.status))) {
+        sameModelId(job.resume, name) && ['queued', 'running', 'pausing', 'evaluating'].includes(job.status))) {
         throw conflict('该模型正在使用，请先结束相关训练。');
       }
-      const files = ['checkpoint.zip', 'policy.zip', 'policy.json', 'policy.onnx'].map(file => join(dir, file)).filter(existsSync);
-      for (const file of files) unlinkSync(file);
-      return Boolean(files.length);
+      for (const file of files) unlinkSync(join(dir, file));
+      return true;
     },
     update(name, action, values) {
       if (!validRunName(name) || !existsSync(jobFile(name))) throw Object.assign(new Error('任务不存在。'), { statusCode: 404 });

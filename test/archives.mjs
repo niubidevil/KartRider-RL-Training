@@ -50,6 +50,10 @@ try {
   await writeFile(join(state, 'sample.json'), JSON.stringify({ name: 'sample', queued: true }));
   assert.throws(() => jobs.removeModel('sample'), { statusCode: 409 });
   await writeFile(join(state, 'sample.json'), JSON.stringify({ name: 'sample' }));
+  const dependent = join(state, 'dependent.json');
+  await writeFile(dependent, JSON.stringify({ name: 'dependent', queued: true, resume: 'SAMPLE' }));
+  assert.throws(() => jobs.removeModel('sample'), { statusCode: 409 });
+  await rm(dependent);
   assert.equal(jobs.removeModel('sample'), true);
   await access(join(data, 'evaluation.json'));
   await assert.rejects(access(join(data, 'checkpoint.zip')), { code: 'ENOENT' });

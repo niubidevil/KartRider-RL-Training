@@ -209,6 +209,7 @@ try {
   assert.match(await page.locator('#catalog-course-spec').textContent(), /独立计时练习/);
   await page.locator('#course-search').fill('china_R11');
   await picker.locator('button[data-track="china_R11"]').click();
+  await page.locator('#kart-picker summary').click();
   await page.locator('#kart-search').fill('1466');
   await page.locator('#kart-select').selectOption('1466');
   assert.match(await page.locator('#catalog-course-spec').textContent(), /1 圈/);

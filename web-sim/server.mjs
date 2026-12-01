@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { inflateSync } from 'node:zlib';
 import { createServer } from '../.runtime/KartSim-main/client/node_modules/vite/dist/node/index.js';
-import { trainingJobs, validRunName } from './jobs.mjs';
+import { sameModelId, trainingJobs, validRunName } from './jobs.mjs';
 import { championsByProtocol, rankedChampion, slowerSections, summarizeRaces } from './qualification.mjs';
 import { inspectEnvironment } from './doctor.mjs';
 import { createTuner } from './tuning.mjs';
@@ -443,10 +443,12 @@ const app = await createServer({
             const saved = allRuns.filter(run => sameSelection(run.config, selected));
             const standings = buildStandings(allRuns, allJobs, gameRevision,
               [...await records.localFinishes(), ...await records.importedFinishes()], omitted);
+            const archive = new Map(allRuns.map(({ name, config, hasPolicy, candidate, baseline }) =>
+              [name, { name, ...config, hasPolicy, evaluationCount: candidate.length, baselineCount: baseline.length }]));
+            for (const model of jobs.models()) archive.set(model.name, { ...archive.get(model.name), ...model });
             return reply(response, 200, {
               jobs: allJobs, ...standings,
-              archiveRuns: allRuns.map(({ name, config, hasPolicy, candidate, baseline }) =>
-                ({ name, ...config, hasPolicy, evaluationCount: candidate.length, baselineCount: baseline.length })),
+              archiveRuns: [...archive.values()],
               runs: saved, champion: rankedChampion(saved), champions: championsByProtocol(saved),
               workers: fleet.configured ? fleet.workers() : [], remoteEnabled: fleet.configured,
               migrationHeld: held(),
@@ -477,7 +479,7 @@ const app = await createServer({
           const training = /^\/api\/training\/([a-z0-9][a-z0-9_-]{0,100})\/(pause|resume)$/i.exec(path);
           if (request.method === 'POST') {
             const origin = request.headers.origin;
-            if (origin && origin !== 'http://127.0.0.1:' + port) {
+            if (origin && !['http://127.0.0.1:' + port, 'http://localhost:' + port].includes(origin)) {
               return reply(response, 403, { error: '请从本机训练台发起训练。' });
             }
             if (path === '/api/migration/preview' || path === '/api/migration/restore') {
@@ -488,7 +490,7 @@ const app = await createServer({
             if (path === '/api/records/remove' || path === '/api/models/remove') {
               const { id } = await readJson(request);
               if (exporting || held()) return reply(response, 409, { error: '请先完成当前迁移操作。' });
-              if (path === '/api/models/remove' && remoteJobs().some(job => job.resume === id &&
+              if (path === '/api/models/remove' && remoteJobs().some(job => sameModelId(job.resume, id) &&
                 ['queued', 'running', 'evaluating'].includes(job.status))) {
                 return reply(response, 409, { error: '该模型仍被训练节点使用。' });
               }

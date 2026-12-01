@@ -275,6 +275,15 @@ td details a { display: block; margin: .3rem 0; }
 .subnav a { text-decoration: none; }
 #player-options { padding: .75rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--inset); }
 #archive-model { max-width: 34rem; }
+#archive-records { max-height: 28rem; overflow: auto; }
+#archive-confirm { width: min(31rem, calc(100% - 2rem)); background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: .55rem; padding: 1.2rem; overflow-wrap: anywhere; }
+#archive-confirm::backdrop { background: #080d18ac; }
+#archive-confirm-error { color: var(--error); }
+#archive-confirm .danger { color: var(--error); border-color: currentColor; }
+.course-picker[open] > summary { margin-bottom: .65rem; }
+.spec dd small { display: block; margin-top: .15rem; }
+.spec dd { overflow-wrap: anywhere; }
 @media (max-width: 42rem) {
   .live-theater { grid-template-columns: minmax(0, 1fr); }
   .live-theater > aside { width: min(20rem, 100%); }

@@ -23,18 +23,14 @@
     </div>
   </header>
   <main class="layout">
-    <aside data-page="training-manual training-fixed" class="catalog panel" aria-labelledby="catalog-heading">
+    <aside data-page="training-manual training-fixed training-llm" class="catalog panel" aria-labelledby="catalog-heading">
       <h2 id="catalog-heading">赛道目录</h2>
-      <a class="course" href="#live" aria-current="true">
+      <details class="course-picker" id="course-picker">
+        <summary>更换赛道</summary>
         <span class="course-media">
           <img id="track-photo-catalog" width="222" height="130" alt="" hidden>
           <canvas id="course-preview" width="240" height="124" aria-hidden="true"></canvas>
         </span>
-        <strong id="catalog-course-title">城镇高速公路</strong>
-        <small id="catalog-course-spec">village_R01 · 2 圈计时赛</small>
-      </a>
-      <details class="course-picker" id="course-picker" open>
-        <summary>更换赛道</summary>
         <label>搜索赛道<input id="course-search" type="search" placeholder="名称或赛道编号"></label>
         <label>可用状态<select id="course-filter">
           <option value="ready">可训练</option><option value="unavailable">待补资源或适配</option><option value="all">全部</option>
@@ -44,10 +40,14 @@
         <ul id="course-options" class="course-options" aria-label="赛道搜索结果"></ul>
         <div class="course-pages"><button type="button" id="course-prev">上一页</button><button type="button" id="course-next">下一页</button></div>
       </details>
-      <label>筛选车型<input id="kart-search" type="search" placeholder="名称或编号"></label>
-      <label>训练车型<select id="kart-select" aria-describedby="kart-count" disabled></select></label>
-      <small id="kart-count" role="status">正在读取车型</small>
+      <details class="course-picker" id="kart-picker">
+        <summary>更换车辆</summary>
+        <label>筛选车型<input id="kart-search" type="search" placeholder="名称或编号"></label>
+        <label>训练车型<select id="kart-select" aria-describedby="kart-count" disabled></select></label>
+        <small id="kart-count" role="status">正在读取车型</small>
+      </details>
       <dl class="spec">
+        <div><dt>赛道</dt><dd><strong id="catalog-course-title">城镇高速公路</strong><small id="catalog-course-spec">village_R01 · 2 圈计时赛</small></dd></div>
         <div><dt>环境</dt><dd>网页仿真</dd></div>
         <div><dt>资源版本</dt><dd>p3553</dd></div>
         <div><dt>训练车辆</dt><dd id="catalog-current-kart">正义 HT+ · 373</dd></div>
@@ -73,6 +73,15 @@
         <h3>当前训练阶段</h3>
         <ul id="current-stage" class="result-list"></ul>
       </section>
+      <section data-page="data" class="panel" aria-labelledby="archive-heading" hidden>
+        <h2 id="archive-heading">模型与单局记录</h2>
+        <label>选择训练模型<select id="archive-model"><option value="">全部单局记录</option></select></label>
+        <div class="actions"><a id="archive-export" download hidden>导出模型</a><button type="button" id="archive-delete-model" disabled>删除模型</button><small id="archive-delete-hint">选择模型后可删除。</small></div>
+        <p id="archive-action-status" role="status"></p>
+        <p id="archive-status" role="status"></p><ul id="archive-records" class="result-list"></ul>
+        <div class="actions"><button type="button" id="archive-prev" disabled>上一页</button><button type="button" id="archive-next" disabled>下一页</button></div>
+      </section>
+
       <section data-page="overview data" class="panel monitor-panel" aria-labelledby="monitor-heading">
         <div class="section-heading monitor-heading">
           <div><h2 id="monitor-heading">训练进度</h2><p class="muted">单场成绩 · 近 10 场中位 · 历史最快</p></div>
@@ -92,14 +101,6 @@
           </table>
           <p id="task-overview-empty" class="muted"></p>
         </div>
-      </section>
-
-      <section data-page="data" class="panel" aria-labelledby="archive-heading" hidden>
-        <h2 id="archive-heading">模型与单局记录</h2>
-        <label>选择训练模型<select id="archive-model"><option value="">独立导入与练习</option></select></label>
-        <div class="actions"><a id="archive-export" download hidden>导出模型</a><button type="button" id="archive-delete-model" hidden>删除模型</button></div>
-        <p id="archive-status" role="status"></p><ul id="archive-records" class="result-list"></ul>
-        <div class="actions"><button type="button" id="archive-prev" disabled>上一页</button><button type="button" id="archive-next" disabled>下一页</button></div>
       </section>
 
       <section data-page="live" class="panel" aria-labelledby="live-3d-heading" hidden>
@@ -261,6 +262,15 @@
       </section>
     </div>
   </main>
+  <dialog id="archive-confirm" aria-labelledby="archive-confirm-title" aria-describedby="archive-confirm-detail">
+    <h2 id="archive-confirm-title">确认删除</h2>
+    <p id="archive-confirm-detail"></p>
+    <p id="archive-confirm-error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" id="archive-confirm-cancel" autofocus>取消</button>
+      <button type="button" id="archive-confirm-delete" class="danger">确认删除</button>
+    </div>
+  </dialog>
   <script type="module" src="./app.mjs"></script>
 </body>
 </html>
