@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from stable_baselines3.common.vec_env import DummyVecEnv
@@ -42,7 +43,8 @@ def export_model(source, destination):
         state["config"].setdefault("policyMode", "speed")
         state["config"]["settings"] = validated(state["config"].get("settings"))
         state["config"]["parent"] = ""
-        state["config"].pop("stopReason", None)
+        if not state['config'].get('automatic'):
+            state['config'].pop('stopReason', None)
         with ZipFile(destination, "x", ZIP_DEFLATED) as output:
             output.writestr("state.json", json.dumps(state, allow_nan=False))
             for name, contents in params.items():
@@ -72,18 +74,40 @@ def inspect_model(path):
     race_target = config.get("targetRaces", 0)
     race_interval = config.get("checkpointRaces", 0)
     race_count = config.get("completedRaces", 0)
-    automatic = config.get("autoRaceBudget", False)
+    derived_budget = config.get("autoRaceBudget", False)
+    automatic = config.get("automatic", False)
     if not all(type(value) is int and 0 <= value <= 2**53 - 1 for value in
                (steps, target, initial, fixed, state["updates"], race_target, race_interval, race_count)):
         raise ValueError("Invalid training counters.")
-    if type(automatic) is not bool or automatic and (not race_target or config["policyMode"] != "full"):
+    if type(derived_budget) is not bool or derived_budget and (not race_target or config["policyMode"] != "full"):
         raise ValueError("Invalid automatic race budget.")
-    maximum_steps = race_step_budget(race_target, settings) if automatic else settings["groupStepBudget"]
+    if type(automatic) is not bool or automatic and (fixed or race_interval or config["policyMode"] != "full"):
+        raise ValueError("Invalid automatic training segments.")
+    cores = config.get('cores', 1)
+    if type(cores) is not int or not 1 <= cores <= 8:
+        raise ValueError('Invalid training core count.')
+    maximum_steps = race_step_budget(race_target, settings) if derived_budget else settings["groupStepBudget"]
     if steps < initial or target <= initial or fixed > 1_000_000 or fixed % settings["nSteps"] or (
-            not (fixed or race_interval) and (steps > target or target - initial > maximum_steps)) or (
+            not (fixed or race_interval) and (not automatic and steps > target or target - initial > maximum_steps)) or (
             race_target > 100_000 or race_interval > 100_000 or race_count > steps - initial or
             sum(bool(value) for value in (fixed, race_target, race_interval)) > 1):
         raise ValueError("Invalid training budget.")
+    if automatic:
+        segments = config.get("completedSegments")
+        segment_start = config.get("segmentStartSteps")
+        first_race = config.get("segmentStartRaces")
+        size = target - initial
+        if (not all(type(value) is int and 0 <= value <= steps for value in (segments, segment_start, first_race)) or
+                not initial <= segment_start <= steps or not first_race <= race_count or
+                size % settings["nSteps"] or steps - segment_start > size or
+                (race_target and (first_race != segments * race_target or race_count - first_race >= race_target)) or
+                (not race_target and (segment_start != initial + segments * size or steps - segment_start >= size))):
+            raise ValueError("Invalid automatic segment progress.")
+        if 'pendingSegmentPublication' in config:
+            publication = config['pendingSegmentPublication']
+            if (not isinstance(publication, str) or not re.fullmatch(r'[0-9a-f]{8}', publication) or
+                    not segments or segment_start != steps or first_race != race_count):
+                raise ValueError('Invalid pending segment publication.')
     if not 0.000001 <= config["learningRate"] <= 0.01 or not 0 <= config["seed"] < 2**32:
         raise ValueError("Invalid training parameters.")
     if (len(state["environment"]["actions"]) > 112_501 or not isinstance(state["episodeStarts"], list) or

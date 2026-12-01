@@ -29,6 +29,8 @@ BEFORE_RACE_BUDGET = "a99f5c80f66af4ddee75f846227035d9345095bcdc5bbd0be49eeb468d
 BEFORE_RACE_BUDGET_LF = "bd787fdd25b78f1e7c5beaf580099eb7e05ffad2197e1b2fe83196508de781fb"
 BEFORE_EXACT_RACES = "9cf02d87d34b1b07342be0d6003a81b372646b5ea059bae2b870946619af2939"
 BEFORE_EXACT_RACES_LF = "b30c1470c252307f9029b65ae3f73e5aa75c78824bc4e90b695cfef5fb27fff5"
+BEFORE_SHARED_TRAINING = "f021803b16c70839b0fd70a62e0626d4cbac9853d5335adf1b62e9130189f221"
+BEFORE_SHARED_TRAINING_LF = "510d986ea4f99cd209b93df55c2baad4d185b64855535921cc3f5169f33d20e2"
 SHARED_FORMAT = "ppkdc-model-v1"
 
 
@@ -79,6 +81,15 @@ def _restore_rng(state):
     torch.set_rng_state(torch.tensor(list(base64.b64decode(state["torch"])), dtype=torch.uint8))
 
 
+@contextmanager
+def preserve_rng():
+    state = _global_rng()
+    try:
+        yield
+    finally:
+        _restore_rng(state)
+
+
 def save_checkpoint(path, model, environment, config):
     metadata = {
         "format": FORMAT, "runtime": fingerprint(), "steps": model.num_timesteps,
@@ -125,7 +136,8 @@ def restore_checkpoint(path, vector_env, environment):
         if any(metadata["runtime"] == {**current, "protocol": protocol}
                for protocol in (PREVIOUS_CATALOG_PROTOCOL, PREVIOUS_EXTENDED_PROTOCOL, PREVIOUS_TIMED_PRACTICE_PROTOCOL,
                                 BEFORE_CONSOLE_REFACTOR, BEFORE_RACE_BUDGET, BEFORE_RACE_BUDGET_LF,
-                                BEFORE_EXACT_RACES, BEFORE_EXACT_RACES_LF)):
+                                BEFORE_EXACT_RACES, BEFORE_EXACT_RACES_LF,
+                                BEFORE_SHARED_TRAINING, BEFORE_SHARED_TRAINING_LF)):
             # Previously selectable courses retain their route. Replay verifies the stored state.
             config = metadata["config"]
             compatible = (config.get("track", DEFAULT_TRACK), config.get("kart", DEFAULT_KART),

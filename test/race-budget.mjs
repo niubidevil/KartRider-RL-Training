@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -16,7 +16,6 @@ const server = spawn(process.execPath, ['web-sim/server.mjs'], { env: { ...proce
 windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
 const settings = { nSteps: 64, batchSize: 32, nEpochs: 1, fullTicks: 16, timeoutSeconds: 16, stallSeconds: 1, stallDistance: 50 };
 const params = { seed: 17, learningRate: 0.0003, settings };
-let active;
 
 async function api(path, data, expected = 200) {
   const response = await fetch(origin + path, data === undefined ? {} : {
@@ -84,7 +83,6 @@ try {
     format: 'ppkdc-training-parameters-v1', parameters: { crashPenalty: { min: 0, max: 10, value: 4 },
       batchSize: { min: 16, max: 64, value: 32 } },
   } }, 202);
-  active = name;
   const result = await waitFor(name, job => job.status === 'complete' && workerStopped(job));
   assert.equal(result.stopReason, 'target');
   assert.equal(result.autoRaceBudget, true);
@@ -108,7 +106,6 @@ try {
   assert.equal(direct.sealedRaces, 11);
   assert.equal((await api('/api/records?run=' + name)).total, 11);
   await api('/api/training/' + manual.name + '/resume', { appendRaces: 1 }, 202);
-  active = manual.name;
   const extended = await waitFor(manual.name, job => job.status === 'complete');
   assert.equal(extended.targetRaces, 11);
   assert.equal(extended.completedRaces, 11);
@@ -117,7 +114,6 @@ try {
 
   await waitFor(manual.name, workerStopped);
   const capped = (await api('/api/training', { ...params, steps: 64, targetRaces: 30 }, 202)).name;
-  active = capped;
   const atCap = await waitFor(capped, job => job.status === 'paused');
   assert.equal(atCap.stopReason, 'step-budget');
   assert.equal(atCap.progress, 64);
@@ -128,7 +124,6 @@ try {
   assert.equal(finished.completedRaces, 30);
 
   const fixed = (await api('/api/training', { ...params, checkpointRaces: 3 }, 202)).name;
-  active = fixed;
   await waitFor(fixed, job => job.status === 'running' && job.sealedRaces >= 3);
   const log = await updatesFrom(fixed);
   for (const [index, update] of log.entries()) {
@@ -141,18 +136,81 @@ try {
   assert.equal(restored.checkpointRaces, 3);
   assert.equal(restored.completedRaces, paused.completedRaces);
   await api('/api/training/' + restored.name + '/resume', {}, 202);
-  active = restored.name;
   await waitFor(restored.name, job => job.completedRaces > paused.completedRaces);
   await api('/api/training/' + restored.name + '/pause', {}, 202);
   const continued = await waitFor(restored.name, job => job.status === 'paused');
   assert.ok(continued.sealedRaces > paused.sealedRaces);
-  active = undefined;
   console.log('Automatic archive resumed from', paused.sealedRaces, 'races to', continued.sealedRaces, 'races.');
+
+  const automatic = (await api('/api/training', { ...params, cores: 2, automatic: true, targetRaces: 10, customParameters: {
+    format: 'ppkdc-training-parameters-v1', parameters: { crashPenalty: { min: 0, max: 10, value: 4 },
+      batchSize: { min: 16, max: 64, value: 32 } },
+  } }, 202)).name;
+  await waitFor(automatic, job => job.status === 'running' && job.completedSegments >= 2);
+  await api('/api/training/' + automatic + '/pause', {}, 202);
+  const autoPaused = await waitFor(automatic, job => job.status === 'paused');
+  assert.equal(autoPaused.settings.crashPenalty, result.settings.crashPenalty);
+  assert.equal(autoPaused.completedRaces, autoPaused.sealedRaces);
+  assert.equal(autoPaused.segmentProgress, autoPaused.completedRaces % autoPaused.targetRaces);
+  const autoUpdates = await updatesFrom(automatic);
+  const boundaries = autoUpdates.filter((row, i) => row.completedSegments > (autoUpdates[i - 1]?.completedSegments ?? 0));
+  assert.ok(boundaries.length >= 2);
+  for (const boundary of boundaries) {
+    assert.equal(boundary.completedRaces, boundary.completedSegments * 10);
+    assert.equal(boundary.segmentProgress, 0);
+    assert.equal(boundary.sealed, true);
+    assert.equal(boundary.optimizerEpochs, settings.nEpochs);
+    assert.ok(boundary.samples > 0 && boundary.samples < settings.nSteps);
+  }
+  assert.equal(boundaries[0].samples, manualUpdates[0].samples);
+  const automaticRecords = await api('/api/records?run=' + automatic);
+  assert.equal(automaticRecords.total, autoPaused.completedRaces);
+  await api('/api/training/' + automatic + '/resume', { appendRaces: 1 }, 400);
+  await api('/api/training/' + automatic + '/resume', { learningRate: 0.001 }, 400);
+  const autoImported = await transfer(automatic);
+  assert.equal(autoImported.automatic, true);
+  assert.equal(autoImported.targetRaces, 10);
+  assert.equal(autoImported.completedSegments, autoPaused.completedSegments);
+  assert.equal(autoImported.segmentProgress, autoPaused.segmentProgress);
+  assert.equal((await waitFor(autoImported.name, job => job.status === 'paused')).cores, 2);
+  await api('/api/training/' + autoImported.name + '/resume', {}, 202);
+  await waitFor(autoImported.name, job => job.status === 'running' && job.completedSegments > autoPaused.completedSegments);
+  await api('/api/training/' + autoImported.name + '/pause', {}, 202);
+  const autoContinued = await waitFor(autoImported.name, job => job.status === 'paused');
+  assert.ok(autoContinued.completedRaces >= (autoPaused.completedSegments + 1) * 10);
+  console.log('Shared custom settings used exact 10-race segments, including after export and import.');
+
+  const group = (await api('/api/training', { ...params, automatic: true, steps: 64, seeds: [17, 29] }, 202)).name;
+  const secondSeed = group + '-s2';
+  await waitFor(secondSeed, job => job.completedSegments >= 1);
+  await waitFor(group, job => job.completedSegments >= 2);
+  const second = await waitFor(secondSeed, job => ['running', 'evaluating'].includes(job.status));
+  assert.equal(second.seed, 29);
+  await api('/api/training/' + secondSeed + '/pause', {}, 202);
+  const groupPaused = await waitFor(secondSeed, job => job.status === 'paused');
+  const first = await waitFor(group, job => job.status === 'queued');
+  assert.equal(first.seed, 17);
+  assert.ok(groupPaused.completedSegments >= 1);
+  const firstUpdates = await updatesFrom(group);
+  assert.ok(firstUpdates.length >= 2);
+  for (const update of firstUpdates) {
+    assert.equal(update.steps, update.completedSegments * 64);
+    assert.equal(update.sealed, true);
+  }
+  assert.ok((await api('/api/records?run=' + group)).rows.some(row => row.stage === 'evaluation'));
+  const onePass = (await api('/api/training', { ...params, steps: 64, seeds: [17, 29] }, 202)).name;
+  const onePassFirst = await waitFor(onePass, job => job.status === 'complete');
+  const onePassSecond = await waitFor(onePass + '-s2', job => job.status === 'complete');
+  assert.equal(onePassFirst.progress, 64);
+  assert.equal(onePassSecond.progress, 64);
+  assert.equal((await waitFor(secondSeed, job => job.status === 'paused')).sealedSteps, groupPaused.sealedSteps);
+  console.log('Two seeds rotated through 64-step segments with independent checkpoints and evaluations.');
 } finally {
-  if (active) await writeFile(join(runs, active, 'pause.request'), '').catch(() => {});
   if (server.exitCode === null && !server.signalCode) {
     const stopped = once(server, 'exit');
     server.kill();
     await stopped;
   }
+  const names = await readdir(runs).catch(() => []);
+  await Promise.all(names.map(name => writeFile(join(runs, name, 'pause.request'), '').catch(() => {})));
 }

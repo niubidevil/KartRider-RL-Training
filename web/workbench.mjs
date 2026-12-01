@@ -10,6 +10,23 @@ const integer = new Intl.NumberFormat('zh-CN');
 const stepCount = value => integer.format(value ?? 0);
 const finished = results => results.filter(row => row.outcome === 'finished' && Number.isFinite(row.timeMs));
 
+export function automaticProgress(job) {
+  const byRace = job.targetRaces > 0;
+  const unit = byRace ? ' 局' : ' 步';
+  const target = byRace ? job.targetRaces : job.steps;
+  const current = job.segmentProgress ?? 0;
+  const total = byRace ? job.completedRaces : job.progress;
+  return { target, current, text: `已保存 ${stepCount(job.completedSegments)} 段 · 当前段 ${stepCount(current)} / ${stepCount(target)}${unit} · 累计 ${stepCount(total)}${unit}` };
+}
+
+export function canPauseTraining(job) {
+  return !job?.remote && (job?.status === 'running' || job?.automatic && job.status === 'evaluating');
+}
+
+export function requiresNewTraining(job) {
+  return job?.automatic && ['step-budget', 'time-budget'].includes(job.stopReason);
+}
+
 export function summarizeEpisodes(episodes) {
   const valid = finished(episodes);
   const lastTen = finished(episodes.slice(-10)).map(row => row.timeMs).sort((a, b) => a - b);
@@ -199,7 +216,8 @@ export function initializeWorkbench(onSelect, onPause) {
     table.hidden = !visible.length;
     const models = visible.map(job => ({ job, stats: summarizeEpisodes(job.episodes ?? []), evaluation: evaluations?.get(job.name) }));
     const key = JSON.stringify(models.map(({ job, stats, evaluation }) => [job.name, job.status, job.progress, job.steps,
-      job.targetRaces, job.completedRaces, job.sealedRaces,
+      job.targetRaces, job.completedRaces, job.sealedRaces, job.automatic, job.completedSegments, job.segmentProgress,
+      job.fixedInterval, job.checkpointRaces, job.recoverable, job.versionReady,
       job.stepsPerSecond, job.episodes.at(-1), stats, evaluation?.candidateSummary.fastestMs, evaluation?.hasKeys, job.name === selected]));
     if (key === taskKey) return;
     taskKey = key;
@@ -218,15 +236,18 @@ export function initializeWorkbench(onSelect, onPause) {
       const phase = row.insertCell();
       phase.append(state);
       if (Number.isFinite(job.stepsPerSecond)) phase.append(element('small', job.stepsPerSecond.toFixed(1) + ' 步/秒'));
+      const segment = job.automatic ? automaticProgress(job) : null;
       const meter = element('progress');
-      meter.max = Math.max(1, job.targetRaces || job.steps);
-      meter.value = job.targetRaces ? job.completedRaces : job.progress;
-      meter.setAttribute('aria-label', job.name + ' 的封存进度');
-      if (job.checkpointRaces || job.targetRaces) {
+      meter.max = Math.max(1, segment?.target ?? (job.targetRaces || job.steps));
+      meter.value = segment?.current ?? (job.targetRaces ? job.completedRaces : job.progress);
+      meter.setAttribute('aria-label', job.name + (segment ? ' 的当前段进度' : ' 的训练进度'));
+      if (segment) phase.append(element('small', segment.text));
+      else if (job.checkpointRaces || job.targetRaces) {
         phase.append(element('small', stepCount(job.completedRaces) + (job.targetRaces ? ' / ' + stepCount(job.targetRaces) : '') +
           ' 局 · 已存 ' + stepCount(job.sealedRaces) + ' 局'));
-      } else phase.append(element('small', `${stepCount(job.progress)} / ${stepCount(job.steps)}`));
-      if (!job.checkpointRaces && !job.fixedInterval) phase.append(meter);
+      } else if (job.fixedInterval) phase.append(element('small', `已跑 ${stepCount(job.progress)} 步 · 已存 ${stepCount(job.sealedSteps)} 步`));
+      else phase.append(element('small', `${stepCount(job.progress)} / ${stepCount(job.steps)} 步`));
+      if (segment || !job.checkpointRaces && !job.fixedInterval) phase.append(meter);
       const best = row.insertCell();
       best.append(element('span', clock(stats.best ?? evaluation?.candidateSummary.fastestMs)));
       if (stats.best === null && Number.isFinite(evaluation?.candidateSummary.fastestMs)) best.append(element('small', '完整赛程评估'));
@@ -241,19 +262,19 @@ export function initializeWorkbench(onSelect, onPause) {
       const select = element('button', '详情');
       select.type = 'button';
       select.setAttribute('aria-label', '查看任务 ' + job.name);
-      select.addEventListener('click', () => onSelect(job.name));
+      select.addEventListener('click', () => onSelect(job));
       const actions = row.insertCell();
       actions.append(select);
-      if (job.status === 'running' && !job.remote) {
+      if (canPauseTraining(job)) {
         const pause = element('button', '暂停');
         pause.type = 'button';
         pause.addEventListener('click', async () => { pause.disabled = true; await onPause(job.name); pause.disabled = false; });
         actions.append(pause);
-      } else if (job.recoverable && job.policyMode === 'full' &&
-        (['paused', 'failed'].includes(job.status) || job.status === 'complete' && job.targetRaces > 0)) {
+      } else if (job.recoverable && job.versionReady !== false && job.policyMode === 'full' && !requiresNewTraining(job) &&
+        (['paused', 'failed'].includes(job.status) || !job.automatic && job.status === 'complete' && job.targetRaces > 0)) {
         const resume = element('button', '接着练');
         resume.type = 'button';
-        resume.addEventListener('click', () => onSelect(job.name, true));
+        resume.addEventListener('click', () => onSelect(job, true));
         actions.append(resume);
       }
       const games = element('button', '单局');

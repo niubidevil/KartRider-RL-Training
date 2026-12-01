@@ -105,13 +105,78 @@ async function browserPages() {
     await importFile(0, 10, 4);
     await page.getByText('参数已导入，请确认数值。', { exact: true }).waitFor();
     assert.equal(await page.getByLabel('数值', { exact: true }).inputValue(), '4');
-    await page.getByRole('link', { name: '固参自动', exact: true }).click();
-    assert.equal(await page.locator('#step-checkpoint').isVisible(), true);
+    const launches = [];
+    await page.route('**/api/training', route => {
+      launches.push(route.request().postDataJSON());
+      return route.fulfill({ status: 202, json: { name: 'ui-submission' } });
+    });
+    const form = page.locator('#training');
+    const launch = async text => {
+      const response = page.waitForResponse(origin + '/api/training');
+      await form.getByRole('button', { name: text }).click();
+      assert.equal((await response).status(), 202);
+    };
     await page.locator('#budget-unit').selectOption('races');
-    assert.equal(await page.locator('#race-checkpoint').isVisible(), true);
-    assert.ok(await page.locator('#parameter-mode option[value=custom]').evaluate(option => option.hidden && option.disabled));
-    assert.equal(await page.locator('#training [name=steps]').isVisible(), false);
+    await page.locator('#race-target').fill('12');
+    await form.locator('[name=resume]').evaluate(select => select.add(new Option('历史模型', 'ui-parent')));
+    await form.locator('[name=resume]').selectOption('ui-parent');
+    await form.locator('[name=qualification]').check();
+    await launch('派发后台训练');
+    await page.getByRole('link', { name: '固参自动', exact: true }).click();
+    assert.equal(await page.locator('#race-target').inputValue(), '12');
+    assert.equal(await page.locator('#parameter-mode').inputValue(), 'custom');
+    assert.equal(await page.getByLabel('数值', { exact: true }).inputValue(), '4');
+    assert.equal(await form.locator('[name=resume]').inputValue(), 'ui-parent');
+    assert.ok(await form.locator('[name=qualification]').isChecked());
+    await launch('开始持续训练');
+    assert.equal(launches[0].targetRaces, 12);
+    assert.equal(launches[0].resume, 'ui-parent');
+    assert.equal(launches[0].qualification, true);
+    assert.equal(launches[0].customParameters.parameters.crashPenalty.value, 4);
+    assert.deepEqual(launches[1], { ...launches[0], automatic: true });
+
+    await page.locator('#parameter-mode').selectOption('pro');
+    await form.locator('[name=seeds]').fill('17, 29');
+    await page.locator('#budget-unit').selectOption('steps');
+    await page.locator('#step-target').fill('8192');
+    await launch('开始持续训练');
+    await page.getByRole('link', { name: '手动调参', exact: true }).click();
+    assert.equal(await page.locator('#parameter-mode').inputValue(), 'pro');
+    assert.equal(await page.locator('#step-target').inputValue(), '8192');
+    assert.equal(await form.locator('[name=seeds]').inputValue(), '17, 29');
+    await launch('派发后台训练');
+    assert.equal(launches[3].steps, 8192);
+    assert.deepEqual(launches[3].seeds, [17, 29]);
+    assert.deepEqual(launches[2], { ...launches[3], automatic: true });
     assert.equal(await page.locator('#help-nSteps').count(), 1);
+
+    const automatic = { name: 'ui-automatic', automatic: true, targetRaces: 10, status: 'evaluating', progress: 96,
+      completedRaces: 14, sealedRaces: 10, steps: 256, completedSegments: 1, segmentProgress: 4,
+      track: 'village_R01', kart: 373, seed: 17, cores: 1, policyMode: 'full', learningRate: 0.0003, episodes: [], recoverable: true };
+    await page.route('**/api/status?*', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), jobs: [automatic] } });
+    });
+    let pauseRequest, resumeRequest;
+    await page.route('**/api/training/ui-automatic/pause', route => {
+      pauseRequest = route.request().postDataJSON();
+      automatic.status = 'paused';
+      return route.fulfill({ status: 202, json: {} });
+    });
+    await page.route('**/api/training/ui-automatic/resume', route => {
+      resumeRequest = route.request().postDataJSON();
+      automatic.status = 'queued';
+      return route.fulfill({ status: 202, json: {} });
+    });
+    await page.locator('#job-status').filter({ hasText: /已保存 1 段 · 当前段 4 \/ 10 局 · 累计 14 局/ }).waitFor();
+    assert.equal(await page.locator('#progress').evaluate(meter => meter.value), 0.4);
+    await page.locator('#pause').click();
+    await page.locator('#job-status').filter({ hasText: /已暂停/ }).waitFor();
+    assert.deepEqual(pauseRequest, {});
+    for (const id of ['resume-rate', 'append-steps', 'append-races']) assert.ok(await page.locator('#' + id).isDisabled());
+    await page.locator('#continue').click();
+    await page.locator('#job-status').filter({ hasText: /待领取/ }).waitFor();
+    assert.deepEqual(resumeRequest, {});
     await page.getByRole('link', { name: 'LLM 调参', exact: true }).click();
     assert.equal(await page.getByText('该功能尚未开发完毕', { exact: true }).isVisible(), true);
     assert.deepEqual(errors, []);

@@ -157,15 +157,7 @@
               </label>
               <label id="step-budget" for="step-target" hidden>训练步数 <output for="step-target" id="steps-value"></output>
                 <input name="steps" id="step-target" type="range" min="256" max="999936" step="256" value="4096">
-                <small>每步是模型做一次驾驶决定。可用方向键微调。</small>
-              </label>
-              <label id="fixed-races" for="race-checkpoint" hidden>每多少局保存一次 <output for="race-checkpoint" id="checkpoint-races-value"></output>
-                <input name="checkpointRaces" id="race-checkpoint" type="range" min="1" max="100" step="1" value="10">
-                <small>达到保存局数后，在当前采样批结束时存档。</small>
-              </label>
-              <label id="fixed-interval" for="step-checkpoint" hidden>每多少步保存一次 <output for="step-checkpoint" id="checkpoint-steps-value"></output>
-                <input name="checkpointInterval" id="step-checkpoint" type="range" min="256" max="999936" step="256" value="4096">
-                <small>保存间隔会对齐采样步数。</small>
+                <small id="step-budget-help">每步是模型做一次驾驶决定。可用方向键微调。</small>
               </label>
             </div>
             <div id="player-options" class="wide">
@@ -188,8 +180,8 @@
             <label data-pro>学习率<input name="learningRate" type="number" min="0.000001" max="0.01" step="0.000001" value="0.0003" required><small>决定每次学习时改多少。开太大容易把已经学会的动作改坏。</small></label>
             <label data-pro>随机种子<input name="seed" type="number" min="0" max="4294967295" step="1" value="17" required><small>像给抽签排一个顺序。同一个数字适合重做相同实验。</small></label>
             <label data-pro>CPU 核心上限<input name="cores" type="number" min="1" max="8" step="1" value="1" required><small>给训练几份电脑算力。电脑卡顿时可以选 1。</small></label>
-            <label class="wide" data-manual-field data-pro>多种子对照<input name="seeds" placeholder="可选，逗号分隔，如 17, 29, 53"><small>最多 8 个种子，同一图车和预算，依次训练并分别留档。</small></label>
-            <label data-manual-field class="wide check"><input name="qualification" type="checkbox">另跑 20 局模型评估和 20 局规则基线</label>
+            <label class="wide" data-pro>多种子对照<input name="seeds" placeholder="可选，逗号分隔，如 17, 29, 53"><small>最多 8 个种子，同一图车和预算，依次训练并分别留档。</small></label>
+            <label class="wide check"><input name="qualification" type="checkbox">另跑 20 局模型评估和 20 局规则基线</label>
             <div id="training-settings" data-pro class="wide"></div>
             <button class="wide" id="demo-preset" data-pro type="button">采用疾影 迅参考预设</button>
             <button class="wide primary" type="submit" disabled>派发后台训练</button>
