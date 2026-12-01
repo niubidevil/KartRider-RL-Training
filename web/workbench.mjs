@@ -249,7 +249,8 @@ export function initializeWorkbench(onSelect, onPause) {
         pause.type = 'button';
         pause.addEventListener('click', async () => { pause.disabled = true; await onPause(job.name); pause.disabled = false; });
         actions.append(pause);
-      } else if (job.recoverable && job.policyMode === 'full' && ['paused', 'failed'].includes(job.status)) {
+      } else if (job.recoverable && job.policyMode === 'full' &&
+        (['paused', 'failed'].includes(job.status) || job.status === 'complete' && job.targetRaces > 0)) {
         const resume = element('button', '接着练');
         resume.type = 'button';
         resume.addEventListener('click', () => onSelect(job.name, true));

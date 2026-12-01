@@ -153,7 +153,7 @@
             <div class="training-budget wide">
               <label id="race-budget" for="race-target">训练局数 <output for="race-target" id="race-value"></output>
                 <input name="races" id="race-target" type="range" min="1" max="100" step="1" value="10">
-                <small id="race-budget-help">完赛、卡住或超时均算一局。达到目标后完成当前采样批再保存，同批可能多跑几局。</small>
+                <small id="race-budget-help">完赛、卡住或超时都算一局。最后一局结束后，用剩余样本更新并保存模型。</small>
               </label>
               <label id="step-budget" for="step-target" hidden>训练步数 <output for="step-target" id="steps-value"></output>
                 <input name="steps" id="step-target" type="range" min="256" max="999936" step="256" value="4096">
@@ -189,7 +189,7 @@
             <label data-pro>随机种子<input name="seed" type="number" min="0" max="4294967295" step="1" value="17" required><small>像给抽签排一个顺序。同一个数字适合重做相同实验。</small></label>
             <label data-pro>CPU 核心上限<input name="cores" type="number" min="1" max="8" step="1" value="1" required><small>给训练几份电脑算力。电脑卡顿时可以选 1。</small></label>
             <label class="wide" data-manual-field data-pro>多种子对照<input name="seeds" placeholder="可选，逗号分隔，如 17, 29, 53"><small>最多 8 个种子，同一图车和预算，依次训练并分别留档。</small></label>
-            <label data-manual-field class="wide check"><input name="qualification" type="checkbox">完成后执行 20 场资格评估</label>
+            <label data-manual-field class="wide check"><input name="qualification" type="checkbox">另跑 20 局模型评估和 20 局规则基线</label>
             <div id="training-settings" data-pro class="wide"></div>
             <button class="wide" id="demo-preset" data-pro type="button">采用疾影 迅参考预设</button>
             <button class="wide primary" type="submit" disabled>派发后台训练</button>

@@ -11,6 +11,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 
 from checkpoint import SHARED_FORMAT, restore_checkpoint
 from environment import DEFAULT_KART, DEFAULT_TRACK, KartSimEnvironment
+from race_rollout import race_step_budget
 from settings import validated
 
 MEMBERS = {"state.json", "policy.pth", "policy.optimizer.pth"}
@@ -71,11 +72,15 @@ def inspect_model(path):
     race_target = config.get("targetRaces", 0)
     race_interval = config.get("checkpointRaces", 0)
     race_count = config.get("completedRaces", 0)
+    automatic = config.get("autoRaceBudget", False)
     if not all(type(value) is int and 0 <= value <= 2**53 - 1 for value in
                (steps, target, initial, fixed, state["updates"], race_target, race_interval, race_count)):
         raise ValueError("Invalid training counters.")
+    if type(automatic) is not bool or automatic and (not race_target or config["policyMode"] != "full"):
+        raise ValueError("Invalid automatic race budget.")
+    maximum_steps = race_step_budget(race_target, settings) if automatic else settings["groupStepBudget"]
     if steps < initial or target <= initial or fixed > 1_000_000 or fixed % settings["nSteps"] or (
-            not (fixed or race_interval) and (steps > target or target - initial > settings["groupStepBudget"])) or (
+            not (fixed or race_interval) and (steps > target or target - initial > maximum_steps)) or (
             race_target > 100_000 or race_interval > 100_000 or race_count > steps - initial or
             sum(bool(value) for value in (fixed, race_target, race_interval)) > 1):
         raise ValueError("Invalid training budget.")

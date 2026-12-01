@@ -8,13 +8,17 @@ import { join } from 'node:path';
 import { defaultSelection, requireSelection, sameSelection, selectionOf } from './race-catalog.mjs';
 import { contract, defaults, validateCustomParameters, validateSettings } from './training-settings.mjs';
 import { gameRevision } from './game-version.mjs';
-import { pinnedGameRevision } from './recording-format.mjs';
+import { pinnedGameRevision, recordFrameMs } from './recording-format.mjs';
 
 export const validRunName = name => typeof name === 'string' && /^[a-z0-9][a-z0-9_-]{0,100}$/i.test(name);
 export const sameModelId = (left, right) => validRunName(left) && validRunName(right) &&
   left.toLowerCase() === right.toLowerCase();
 const validRate = rate => Number.isFinite(rate) && rate >= 0.000001 && rate <= 0.01;
 const raceCount = count => Number.isInteger(count) && count >= 0 && count <= 100_000;
+function raceStepBudget(races, settings) {
+  const timeoutSteps = Math.ceil(settings.timeoutSeconds * 1000 / (recordFrameMs * settings.fullTicks));
+  return Math.ceil(races * timeoutSteps / settings.nSteps) * settings.nSteps;
+}
 const modelFiles = new Set(['checkpoint.zip', 'policy.zip', 'policy.json', 'policy.onnx']);
 
 function writeJson(path, data) {
@@ -118,7 +122,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
         .reduce((best, race) => !best || race.timeMs < best.timeMs ? race : best, null),
       periodic: events.filter(event => event.event === 'periodic').slice(-120),
       demonstration: events.findLast(event => event.event === 'demonstration'),
-      stopReason: complete ? last.reason : undefined,
+      stopReason: complete || paused ? last.reason : undefined,
       updates: updates.slice(-120),
       changes,
       error: phase === 'failed' ? messages.slice(-24).join('\n') || '训练进程提前结束。' : queueProblem,
@@ -154,6 +158,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       args.push('--steps', String(job.steps), '--seed', String(job.seed), '--policy-mode', job.policyMode ?? 'speed');
       if (job.targetRaces) args.push('--target-races', String(job.targetRaces));
       if (job.checkpointRaces) args.push('--checkpoint-races', String(job.checkpointRaces));
+      if (job.autoRaceBudget) args.push('--auto-race-budget');
       args.push('--track', job.track, '--kart', String(job.kart));
       if (job.settings) args.push('--settings', JSON.stringify(job.settings));
       if (job.resume) args.push('--resume', join(runDirectory(job.resume), 'policy.zip'));
@@ -184,7 +189,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       const settings = validateSettings(c.settings);
       const job = { name, ...selection, steps: c.targetSteps - c.startSteps, learningRate: c.learningRate,
         seed: c.seed, policyMode: c.policyMode, settings, fixedInterval: c.fixedInterval ?? 0,
-        targetRaces: c.targetRaces ?? 0, checkpointRaces: c.checkpointRaces ?? 0, cores: 1, imported: true };
+        targetRaces: c.targetRaces ?? 0, checkpointRaces: c.checkpointRaces ?? 0, autoRaceBudget: c.autoRaceBudget === true,
+        qualification: c.evaluationCruises?.length === 20, cores: 1, imported: true };
       const log = [
         { event: 'start', steps: metadata.steps, startSteps: c.startSteps, targetSteps: c.targetSteps, completedRaces: c.completedRaces ?? 0 },
         { event: 'paused', steps: metadata.steps, completedRaces: c.completedRaces ?? 0 },
@@ -232,10 +238,10 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       if (!raceCount(targetRaces) || !raceCount(checkpointRaces) || [targetRaces, checkpointRaces, fixedInterval].filter(Boolean).length > 1) {
         throw new TypeError('请选择一种训练量或保存间隔，局数须为 1 至 100000 的整数。');
       }
-      const limit = Math.floor(Math.min(1_000_000, settings.groupStepBudget / seeds.length) / settings.nSteps) * settings.nSteps;
-      const steps = values.steps ?? (targetRaces ? limit : checkpointRaces ? settings.nSteps : undefined);
-      if (!Number.isInteger(steps) || steps < settings.nSteps || steps > 1_000_000 || steps % settings.nSteps ||
-          steps * seeds.length > settings.groupStepBudget ||
+      const autoRaceBudget = targetRaces > 0 && values.steps === undefined;
+      const steps = values.steps ?? (autoRaceBudget ? raceStepBudget(targetRaces, settings) : checkpointRaces ? settings.nSteps : undefined);
+      if (!Number.isSafeInteger(steps) || steps < settings.nSteps || steps % settings.nSteps ||
+          (!autoRaceBudget && (steps > 1_000_000 || steps * seeds.length > settings.groupStepBudget)) ||
           !Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32 || !validRate(learningRate) ||
           !Number.isInteger(cores) || cores < 1 || cores > 8 || typeof qualification !== 'boolean' ||
           policyMode !== 'full' ||
@@ -261,7 +267,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       if (list().some(job => job.queued && currentVersion(job))) throw conflict('已有多种子任务待执行。');
       const name = requestedName ?? new Date().toISOString().replace(/[-:.TZ]/g, '') + '-' + randomUUID().slice(0, 8);
       const job = { name, ...selection, steps, seed: seeds[0], learningRate, resume, cores, qualification, policyMode, settings, fixedInterval,
-        targetRaces, checkpointRaces };
+        targetRaces, checkpointRaces, autoRaceBudget };
       if (seeds.length > 1) {
         job.group = name;
         const staged = [];
@@ -311,7 +317,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
         writeFileSync(join(runDirectory(name), 'pause.request'), '');
         return { name, accepted: true };
       }
-      if (!['paused', 'failed'].includes(current.status) || !current.recoverable || processExists(job.pid)) {
+      const completedRaceJob = current.status === 'complete' && job.targetRaces > 0;
+      if ((!['paused', 'failed'].includes(current.status) && !completedRaceJob) || !current.recoverable || processExists(job.pid)) {
         throw conflict('该任务尚未封存检查点，或已经结束。');
       }
       idle();
@@ -320,21 +327,25 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       const extra = values.appendSteps ?? 0;
       const extraRaces = values.appendRaces ?? 0;
       const targetRaces = extraRaces ? Math.max(job.targetRaces ?? 0, current.sealedRaces) + extraRaces : job.targetRaces ?? 0;
+      if (completedRaceJob && current.sealedRaces >= job.targetRaces && !extraRaces) {
+        throw new TypeError('请填写要追加的训练局数。');
+      }
       if (!raceCount(extraRaces) || extraRaces && (!job.targetRaces || !raceCount(targetRaces))) {
         throw new TypeError('只有按局手动任务可追加训练局数。');
-      }
-      if (extraRaces && current.progress >= job.steps && !extra) {
-        throw new TypeError('已达到步数上限，请同时追加训练步数。');
       }
       if ((job.fixedInterval || job.checkpointRaces) && (extra || learningRate !== job.learningRate)) {
         throw new TypeError('固参任务使用原学习率和保存间隔，请直接恢复。');
       }
       const groupSteps = job.group ? list().filter(other => other.group === job.group).reduce((sum, other) => sum + other.steps, 0) : job.steps;
       if (!Number.isInteger(extra) || extra < 0 || extra % (job.settings?.nSteps ?? 256) ||
-          groupSteps + extra > (job.settings?.groupStepBudget ?? defaults.groupStepBudget)) {
+          (job.autoRaceBudget ? extra !== 0 : groupSteps + extra > (job.settings?.groupStepBudget ?? defaults.groupStepBudget))) {
         throw new TypeError('追加步数须与采样步数对齐，且不能超过总预算。');
       }
-      return launch({ ...job, steps: job.steps + extra, targetRaces, learningRate }, true);
+      const steps = job.autoRaceBudget ? raceStepBudget(targetRaces, job.settings) : job.steps + extra;
+      if (targetRaces > current.sealedRaces && current.progress >= steps) {
+        throw new TypeError('已达到步数上限，请同时追加训练步数。');
+      }
+      return launch({ ...job, steps, targetRaces, learningRate }, true);
     },
   };
 }

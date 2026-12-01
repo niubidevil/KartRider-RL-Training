@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
@@ -46,38 +47,90 @@ async function transfer(name) {
   return sent.json();
 }
 
+async function updatesFrom(name) {
+  return (await readFile(join(state, name + '.log'), 'utf8')).split('\n').flatMap(line => {
+    try { return [JSON.parse(line)]; } catch { return []; }
+  }).filter(event => event.event === 'update');
+}
+
+function workerStopped(job) {
+  if (!job.pid) return true;
+  try { process.kill(job.pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; }
+}
+
+async function continueCompleted(name) {
+  const playwright = process.env.PPKDC_PLAYWRIGHT_ROOT;
+  if (!playwright) return api('/api/training/' + name + '/resume', { appendRaces: 1 }, 202);
+  const { chromium } = createRequire(import.meta.url)(playwright);
+  const browser = await chromium.launch({ executablePath: process.env.PPKDC_BROWSER ??
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe' });
+  try {
+    const page = await browser.newPage();
+    await page.goto(origin + '/web/#training-manual');
+    await page.locator('#task-list').selectOption(name);
+    await page.waitForFunction(() => document.querySelector('#append-races').value === '1' &&
+      !document.querySelector('#continue').disabled);
+    const ready = page.waitForResponse(origin + '/api/training/' + name + '/resume');
+    await page.getByRole('button', { name: '继续原任务' }).click();
+    const response = await ready;
+    assert.equal(response.status(), 202, await response.text());
+  } finally { await browser.close(); }
+}
+
 try {
   await Promise.race([once(server.stdout, 'data'), once(server, 'exit').then(() => assert.fail('Server did not start.'))]);
-  const { name } = await api('/api/training', { ...params, targetRaces: 2, steps: 64, settings: { ...settings, batchSize: 128 }, customParameters: {
+  const { name } = await api('/api/training', { ...params, targetRaces: 10, settings: { ...settings, batchSize: 128,
+    groupStepBudget: 64 }, customParameters: {
     format: 'ppkdc-training-parameters-v1', parameters: { crashPenalty: { min: 0, max: 10, value: 4 },
       batchSize: { min: 16, max: 64, value: 32 } },
   } }, 202);
   active = name;
-  const result = await waitFor(name, job => job.status === 'complete');
+  const result = await waitFor(name, job => job.status === 'complete' && workerStopped(job));
   assert.equal(result.stopReason, 'target');
+  assert.equal(result.autoRaceBudget, true);
   assert.equal(result.settings.crashPenalty, 4);
-  assert.ok(result.completedRaces >= 2);
-  assert.equal(result.sealedRaces, result.completedRaces);
+  assert.equal(result.completedRaces, 10);
+  assert.equal(result.sealedRaces, 10);
   const list = await api('/api/records?run=' + name);
   assert.equal(list.rows.filter(row => row.stage === 'training').length, result.completedRaces);
-  assert.equal(list.rows.filter(row => row.stage === 'evaluation').length, 3);
-  console.log('Manual target 2 ended with', result.completedRaces, 'training races and', result.progress, 'steps.');
+  assert.equal(list.total, 10);
+  assert.equal(Math.max(...list.rows.map(row => row.steps)), result.sealedSteps);
+  const manualUpdates = await updatesFrom(name);
+  assert.equal(manualUpdates.length, 1);
+  assert.equal(manualUpdates[0].samples, result.progress);
+  assert.ok(result.progress < settings.nSteps);
+  assert.equal(manualUpdates[0].optimizerEpochs, settings.nEpochs);
+  console.log('Exact target 10 used', result.progress, 'real samples in its short PPO batch.');
   const manual = await transfer(name);
-  assert.equal(manual.completedRaces, result.completedRaces);
-  assert.match((await api('/api/training/' + manual.name + '/resume', { appendRaces: 1 }, 400)).error, /步数上限/);
-  await api('/api/training/' + manual.name + '/resume', { appendRaces: 1, appendSteps: 128 }, 202);
+  assert.equal(manual.completedRaces, 10);
+  await continueCompleted(name);
+  const direct = await waitFor(name, job => job.status === 'complete' && job.completedRaces === 11 && workerStopped(job));
+  assert.equal(direct.sealedRaces, 11);
+  assert.equal((await api('/api/records?run=' + name)).total, 11);
+  await api('/api/training/' + manual.name + '/resume', { appendRaces: 1 }, 202);
   active = manual.name;
   const extended = await waitFor(manual.name, job => job.status === 'complete');
-  assert.equal(extended.targetRaces, result.completedRaces + 1);
-  assert.ok(extended.completedRaces > result.completedRaces);
-  console.log('Manual import appended', extended.completedRaces - result.completedRaces, 'training races.');
+  assert.equal(extended.targetRaces, 11);
+  assert.equal(extended.completedRaces, 11);
+  assert.equal((await api('/api/records?run=' + manual.name)).total, 1);
+  console.log('Both direct and portable continuation stopped at 11 races.');
+
+  await waitFor(manual.name, workerStopped);
+  const capped = (await api('/api/training', { ...params, steps: 64, targetRaces: 30 }, 202)).name;
+  active = capped;
+  const atCap = await waitFor(capped, job => job.status === 'paused');
+  assert.equal(atCap.stopReason, 'step-budget');
+  assert.equal(atCap.progress, 64);
+  assert.ok(atCap.completedRaces < 30);
+  await api('/api/training/' + capped + '/resume', {}, 400);
+  await api('/api/training/' + capped + '/resume', { appendSteps: 128 }, 202);
+  const finished = await waitFor(capped, job => job.status === 'complete' && workerStopped(job));
+  assert.equal(finished.completedRaces, 30);
 
   const fixed = (await api('/api/training', { ...params, checkpointRaces: 3 }, 202)).name;
   active = fixed;
   await waitFor(fixed, job => job.status === 'running' && job.sealedRaces >= 3);
-  const log = (await readFile(join(state, fixed + '.log'), 'utf8')).split('\n').flatMap(line => {
-    try { return [JSON.parse(line)]; } catch { return []; }
-  }).filter(event => event.event === 'update');
+  const log = await updatesFrom(fixed);
   for (const [index, update] of log.entries()) {
     assert.equal(update.sealed, Math.floor(update.completedRaces / 3) > Math.floor((log[index - 1]?.completedRaces ?? 0) / 3));
   }

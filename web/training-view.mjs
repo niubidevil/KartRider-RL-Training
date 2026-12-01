@@ -14,6 +14,7 @@ const labels = {
   complete: '已完成', paused: '已暂停', failed: '失败',
 };
 let selectedTask;
+let selectedTaskStatus;
 let selectedRuns = '';
 let selectedId;
 let taskListKey = '';
@@ -231,19 +232,23 @@ function plot(episodes) {
 function showJob(job) {
   const fixed = job?.fixedInterval || job?.checkpointRaces;
   const raceBudget = job?.targetRaces || job?.checkpointRaces;
-  if (selectedTask !== job?.name) {
+  const completedRaceJob = job?.status === 'complete' && job.targetRaces > 0;
+  if (selectedTask !== job?.name || (completedRaceJob && selectedTaskStatus !== job.status)) {
     get('resume-rate').value = job?.learningRate ?? 0.0003;
     get('append-steps').value = job?.imported && !fixed && !raceBudget && job.progress >= job.steps &&
       job.steps + job.settings.nSteps <= job.settings.groupStepBudget ? job.settings.nSteps : 0;
-    get('append-races').value = job?.imported && job.targetRaces && job.completedRaces >= job.targetRaces ? 1 : 0;
+    get('append-races').value = (completedRaceJob || job?.imported) &&
+      job.targetRaces && job.completedRaces >= job.targetRaces ? 1 : 0;
   }
   selectedTask = job?.name;
+  selectedTaskStatus = job?.status;
   const progress = !job ? '' : raceBudget ? (fixed ? '已跑 ' + job.completedRaces : job.completedRaces + ' / ' + job.targetRaces) +
     ' 局 · 已保存 ' + job.sealedRaces + ' 局'
     : fixed
     ? '已跑 ' + job.progress + ' 步 · 已保存至第 ' + job.sealedSteps + ' 步'
     : job.progress + ' / ' + job.steps + ' 步';
-  const limit = job?.stopReason === 'step-budget' ? ' · 达到步数上限' : '';
+  const limit = ({ 'step-budget': ' · 达到步数上限，可追加训练步数继续',
+    'time-budget': ' · 达到时长预算' })[job?.stopReason] ?? '';
   const status = job ? labels[job.status] + ' · ' + progress + limit : '暂无任务';
   if (get('job-status').textContent !== status) get('job-status').textContent = status;
   get('progress').hidden = Boolean(fixed);
@@ -251,9 +256,11 @@ function showJob(job) {
   get('step-rate').textContent = Number.isFinite(job?.stepsPerSecond) ? job.stepsPerSecond.toFixed(1) + ' 步/秒' : '—';
   get('session-time').textContent = Number.isFinite(job?.sessionSeconds) ? job.sessionSeconds.toFixed(1) + ' 秒' : '—';
   get('pause').disabled = job?.status !== 'running' || job.remote;
-  get('continue').disabled = !job?.recoverable || job.versionReady === false || !['paused', 'failed'].includes(job.status) || job.policyMode !== 'full';
+  get('continue').disabled = !job?.recoverable || job.versionReady === false ||
+    (!['paused', 'failed'].includes(job.status) && !completedRaceJob) || job.policyMode !== 'full';
   get('resume-rate').disabled = get('continue').disabled || Boolean(fixed);
-  get('append-steps').disabled = get('continue').disabled || Boolean(fixed);
+  get('append-steps').disabled = get('continue').disabled || Boolean(fixed || job?.autoRaceBudget);
+  get('append-steps').closest('label').hidden = Boolean(job?.autoRaceBudget);
   get('append-races-control').hidden = !job?.targetRaces;
   get('append-races').disabled = get('continue').disabled || !job?.targetRaces;
   get('append-steps').step = job?.settings?.nSteps ?? 256;
@@ -290,7 +297,8 @@ function showJob(job) {
     selectionTitle({ track: job.track, kart: job.kart }),
     '学习率 ' + (job.learningRate ?? '—'), '种子 ' + (job.seed ?? '—'),
     job.policyMode === 'full' ? '全控' : '调速', job.cores + ' 核',
-    job.qualification ? '20 场资格评估' : '常规评估', job.resume ? '来源模型 ' + job.resume : '从零开始',
+    job.qualification ? '20 场模型评估和 20 场规则基线' : job.targetRaces ? '无额外赛后评估' : '常规评估',
+    job.resume ? '来源模型 ' + job.resume : '从零开始',
   ].join(' · ') : '';
   get('change-log').textContent = [...(job?.changes ?? []).map(change =>
     new Date(change.time).toLocaleString() + ' · ' + (change.continued ? '继续原任务' : '创建任务') +
@@ -471,7 +479,9 @@ export function initializeTraining() {
     selectedId = name;
     location.hash = 'job-heading';
     get('task-list').focus({ preventScroll: true });
-    void refresh().then(() => { if (continueTraining) get('append-steps').focus({ preventScroll: true }); });
+    void refresh().then(() => {
+      if (continueTraining) get(get('append-races').disabled ? 'append-steps' : 'append-races').focus({ preventScroll: true });
+    });
   }, async name => {
     try {
       await post('/api/training/' + encodeURIComponent(name) + '/pause', {});
@@ -627,7 +637,8 @@ export function initializeTraining() {
       try {
         await post('/api/training/' + encodeURIComponent(selectedTask) + '/' + action, action === 'pause' ? {}
           : get('resume-rate').disabled ? {}
-            : { learningRate: get('resume-rate').valueAsNumber, appendSteps: get('append-steps').valueAsNumber || 0,
+            : { learningRate: get('resume-rate').valueAsNumber,
+              appendSteps: get('append-steps').disabled ? 0 : get('append-steps').valueAsNumber || 0,
               appendRaces: get('append-races').disabled ? 0 : get('append-races').valueAsNumber || 0 });
         if (action === 'resume') get('append-steps').value = get('append-races').value = 0;
         get('form-message').textContent = action === 'pause' ? '已请求在下一次 PPO 更新后暂停。' : '从检查点恢复中。';
