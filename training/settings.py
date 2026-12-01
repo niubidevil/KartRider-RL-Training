@@ -4,10 +4,16 @@ from pathlib import Path
 
 SCHEMA = json.loads(Path(__file__).with_name('settings.json').read_text(encoding='utf-8'))
 DEFAULTS = {key: rule['default'] for key, rule in SCHEMA.items()}
+LEGACY_DEFAULTS = {key: rule.get('legacyDefault', rule['default']) for key, rule in SCHEMA.items()}
 
 
-def validated(overrides=None):
-    values = DEFAULTS | (overrides or {})
+def validated(overrides=None, *, base=None):
+    overrides = overrides or {}
+    values = DEFAULTS | (base or {}) | overrides
+    if overrides.get('instant') is False and 'multiHeadActions' not in overrides:
+        values['multiHeadActions'] = False
+    if overrides.get('multiHeadActions') is True and 'instant' not in overrides:
+        values['instant'] = True
     for key, value in values.items():
         rule = SCHEMA.get(key)
         if rule is None:
@@ -32,6 +38,15 @@ def validated(overrides=None):
     if values['multiHeadActions'] and not values['instant']:
         raise ValueError('Five action heads require the instant acceleration action.')
     return values
+
+
+def saved_settings(settings):
+    """Missing fields in existing checkpoints use the defaults those models trained with."""
+    return validated(LEGACY_DEFAULTS | (settings or {}))
+
+
+def driving_settings(settings):
+    return {key: settings[key] for key, rule in SCHEMA.items() if rule['group'] == '驾驶协议' and key != 'demoEpochs'}
 
 
 def driving_contract(values, mode):

@@ -18,6 +18,7 @@ from publication import replace_json
 import torch
 
 from environment import DEFAULT_KART, DEFAULT_TRACK, GAME_REVISION
+from settings import saved_settings
 
 FORMAT = 2
 STATE_PROTOCOL = "ppkdc-state-v2"
@@ -192,7 +193,7 @@ def restore_checkpoint(path, vector_env, environment, device="cpu"):
 
 
 def restore_shared_policy(archive, metadata, vector_env, device):
-    settings = metadata["config"]["settings"]
+    settings = saved_settings(metadata["config"].get("settings"))
     policy = PPO(
         "MlpPolicy", vector_env, device=device, seed=metadata["config"]["seed"],
         policy_kwargs={"net_arch": [32, 32]}, learning_rate=metadata["config"]["learningRate"],

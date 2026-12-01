@@ -13,8 +13,9 @@ from batch_env import BatchSampling
 
 from checkpoint import SHARED_FORMAT, restore_checkpoint
 from environment import DEFAULT_KART, DEFAULT_TRACK, KartSimEnvironment
+from export_policy import export_policy
 from race_rollout import race_step_budget
-from settings import validated
+from settings import saved_settings
 
 MEMBERS = {"state.json", "policy.pth", "policy.optimizer.pth"}
 MAX_MEMBER = 16 * 1024 * 1024
@@ -27,9 +28,11 @@ def read_member(archive, name):
     return archive.read(entry)
 
 
-def export_model(source, destination):
+def export_model(source, destination, expected_steps=None):
     with ZipFile(BytesIO(source.read_bytes())) as archive:
         state = json.loads(read_member(archive, "state.json"))
+        if expected_steps is not None and state["steps"] != expected_steps:
+            raise ValueError("现存检查点与该场正式测跑的训练步数不一致。")
         if state["format"] == SHARED_FORMAT and set(archive.namelist()) == MEMBERS:
             params = {name: read_member(archive, name) for name in MEMBERS - {"state.json"}}
         else:
@@ -43,8 +46,10 @@ def export_model(source, destination):
         state["config"].setdefault("track", DEFAULT_TRACK)
         state["config"].setdefault("kart", DEFAULT_KART)
         state["config"].setdefault("policyMode", "speed")
-        state["config"]["settings"] = validated(state["config"].get("settings"))
+        state["config"]["settings"] = saved_settings(state["config"].get("settings"))
         state["config"]["parent"] = ""
+        if state['config'].get('fastestOnly'):
+            state['config'].pop('pendingSegmentPublication', None)
         if not state['config'].get('automatic'):
             state['config'].pop('stopReason', None)
         with ZipFile(destination, "x", ZIP_DEFLATED) as output:
@@ -53,7 +58,7 @@ def export_model(source, destination):
                 output.writestr(name, contents)
 
 
-def inspect_model(path):
+def inspect_model(path, policy_output=None):
     with ZipFile(path) as archive:
         if len(archive.infolist()) != len(MEMBERS) or set(archive.namelist()) != MEMBERS:
             raise ValueError("Choose a PPKDC model export ZIP.")
@@ -70,7 +75,7 @@ def inspect_model(path):
     active_revision = os.environ.get("PPKDC_GAME_REVISION", "b506105df7f7891520296afed2d97b8eb62cf06d")
     if config.get("gameRevision", active_revision) != active_revision:
         raise ValueError("Select the KartSim version used to train this model.")
-    settings = config["settings"] = validated(config.get("settings"))
+    settings = config["settings"] = saved_settings(config.get("settings"))
     steps, target, initial = state["steps"], config["targetSteps"], config["startSteps"]
     fixed = config.get("fixedInterval", 0)
     race_target = config.get("targetRaces", 0)
@@ -78,6 +83,10 @@ def inspect_model(path):
     race_count = config.get("completedRaces", 0)
     derived_budget = config.get("autoRaceBudget", False)
     automatic = config.get("automatic", False)
+    seconds = config.get('trainingSeconds', 0)
+    if type(seconds) is not int or not 0 <= seconds <= 86400 or seconds and (
+            config.get('fastestOnly') is not True or fixed or race_target or race_interval):
+        raise ValueError('Invalid training time budget.')
     if not all(type(value) is int and 0 <= value <= 2**53 - 1 for value in
                (steps, target, initial, fixed, state["updates"], race_target, race_interval, race_count)):
         raise ValueError("Invalid training counters.")
@@ -90,11 +99,11 @@ def inspect_model(path):
         raise ValueError('Invalid training core count.')
     maximum_steps = race_step_budget(race_target, settings) if derived_budget else settings["groupStepBudget"]
     if steps < initial or target <= initial or fixed > 1_000_000 or fixed % settings["nSteps"] or (
-            not (fixed or race_interval) and (not automatic and steps > target or target - initial > maximum_steps)) or (
+            not (fixed or race_interval) and (not seconds and not automatic and steps > target or target - initial > maximum_steps)) or (
             race_target > 100_000 or race_interval > 100_000 or race_count > steps - initial or
             sum(bool(value) for value in (fixed, race_target, race_interval)) > 1):
         raise ValueError("Invalid training budget.")
-    if automatic:
+    if automatic and not seconds:
         segments = config.get("completedSegments")
         segment_start = config.get("segmentStartSteps")
         first_race = config.get("segmentStartRaces")
@@ -125,7 +134,10 @@ def inspect_model(path):
                                          settings=settings, course=config.get("course"))
         env = DummyVecEnv([lambda: environment])
     try:
-        restore_checkpoint(path, env, environment, device=state.get("sampling", {}).get("device", "cpu"))
+        model, _ = restore_checkpoint(path, env, environment, device=state.get("sampling", {}).get("device", "cpu"))
+        if policy_output and config.get('fastestOnly') and config['policyMode'] == 'full':
+            model.save(policy_output)
+            export_policy(model, policy_output.parent, config['track'], config['kart'], settings, config)
     finally:
         env.close()
     return {"config": config, "steps": steps}
@@ -136,11 +148,12 @@ def main():
     parser.add_argument("operation", choices=("export", "inspect"))
     parser.add_argument("path", type=Path)
     parser.add_argument("output", type=Path, nargs="?")
+    parser.add_argument("--expected-steps", type=int)
     args = parser.parse_args()
     if args.operation == "export":
-        export_model(args.path, args.output)
+        export_model(args.path, args.output, args.expected_steps)
     else:
-        print(json.dumps(inspect_model(args.path), allow_nan=False))
+        print(json.dumps(inspect_model(args.path, args.output), allow_nan=False))
 
 
 if __name__ == "__main__":

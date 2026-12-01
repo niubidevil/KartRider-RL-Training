@@ -2,6 +2,10 @@ import schema from '../training/settings.json' with { type: 'json' };
 
 export { schema };
 export const defaults = Object.fromEntries(Object.entries(schema).map(([key, rule]) => [key, rule.default]));
+const archiveDefaults = Object.fromEntries(Object.entries(schema).map(([key, rule]) => [key, rule.legacyDefault ?? rule.default]));
+export const archivedSettings = settings => ({ ...archiveDefaults, ...settings });
+const drivingKeys = Object.keys(schema).filter(key => schema[key].group === '驾驶协议' && key !== 'demoEpochs');
+export const drivingSettings = settings => Object.fromEntries(drivingKeys.map(key => [key, settings[key]]));
 export const customFormat = 'ppkdc-training-parameters-v1';
 export const customSchema = Object.fromEntries([
   ...Object.entries(schema).filter(([key]) => !['speedTicks', 'trainingCruises'].includes(key)),
@@ -31,9 +35,17 @@ export function validateCustomParameters(profile) {
   return { settings, launch };
 }
 
+// A change to one control also applies its prerequisite. Explicit pairs are validated as supplied.
+export function applySettingOverrides(base, overrides) {
+  const settings = { ...base, ...overrides };
+  if (overrides.instant === false && !Object.hasOwn(overrides, 'multiHeadActions')) settings.multiHeadActions = false;
+  if (overrides.multiHeadActions === true && !Object.hasOwn(overrides, 'instant')) settings.instant = true;
+  return settings;
+}
+
 export function validateSettings(overrides = {}) {
   if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) throw new TypeError('训练参数格式无效。');
-  const settings = { ...defaults, ...overrides };
+  const settings = applySettingOverrides(defaults, overrides);
   for (const [key, value] of Object.entries(settings)) {
     const rule = Object.hasOwn(schema, key) && schema[key];
     const entries = Array.isArray(rule?.default) ? value : [value];

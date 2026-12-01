@@ -11,6 +11,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "training"))
 from environment import KartSimEnvironment  # noqa: E402
+from settings import saved_settings
 
 
 def same(left, right):
@@ -54,7 +55,27 @@ def check_timeout():
         environment.close()
 
 
+def check_driving_defaults():
+    for settings, dimensions, heads, action, mask in (
+        (None, 27, [4, 3, 2, 2, 2], [1, 1, 1, 1, 1], 1 | 4 | 16 | 32 | 64),
+        (saved_settings({}), 12, [48], 0, 0),
+    ):
+        environment = KartSimEnvironment(mode="full", settings=settings)
+        try:
+            observation, _ = environment.reset(seed=23)
+            policy = environment.policy_protocol["definition"]
+            race = environment.race_protocol["definition"]
+            assert observation.shape == (dimensions,) and len(policy["observation"]) == dimensions
+            assert policy["actionHeads"] == heads
+            assert (race["startRule"] != "disabled-v1") == race["nitroInventory"] == (settings is None)
+            assert environment.driving_inputs(action)[1]["pressed"] == mask
+            assert environment.step(action)[0].shape == (dimensions,)
+        finally:
+            environment.close()
+
+
 if __name__ == "__main__":
+    check_driving_defaults()
     check_timeout()
     check_checkpoint("acceptance-exact-continuous", "acceptance-exact-resume")
     print("Checkpoint tensors, optimizer, RNG, simulator state and evaluation trace match exactly.")

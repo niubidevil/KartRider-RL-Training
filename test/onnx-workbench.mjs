@@ -31,7 +31,29 @@ try {
     args: ['--disable-background-networking', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
   });
   const page = await browser.newPage();
-  await page.goto(origin + '/web/#live');
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(origin + '/web/#training-manual');
+  await page.locator('#training-model option[value="original-model"]').waitFor({ state: 'attached' });
+  await page.locator('#model-picker').click();
+  const selectors = page.locator('#selection-gallery');
+  const trainingModel = selectors.locator('[data-resource-id="original-model"]');
+  await trainingModel.locator('.resource-preview[data-loaded]').waitFor({ timeout: 35_000 });
+  await trainingModel.getByRole('button', { name: '选择 original-model' }).click();
+  await page.locator('#training-model-photo').waitFor();
+  assert.match(await page.locator('#training-model-title').textContent(), /original-model/);
+  await page.goto(origin + '/web/#data');
+  await page.locator('#archive-model').selectOption('original-model');
+  await page.locator('#archive-records li').first().getByRole('button', { name: '对应训练' }).click();
+  const history = page.getByRole('dialog', { name: '训练历史' });
+  await history.getByRole('button', { name: '观看第 1 名 · 28.208 秒' }).click();
+  await page.waitForFunction(() => document.querySelector('#race-record').value.startsWith('local~original-model~'));
+  await page.locator('#play-3d').click();
+  await page.waitForFunction(() => document.querySelector('#game-scene').dataset.result, null, { timeout: 150_000 });
+  assert.deepEqual(JSON.parse(await page.locator('#game-scene').getAttribute('data-result')),
+    { finished: true, laps: 1, completedLaps: 1, section: expected.section, elapsedMs: expected.timeMs,
+      crashes: expected.crashes, matches: true });
+  console.log('Data → training history → actual archived game finished in the original 3D client.');
   const old = await page.evaluate(async () => {
     const { loadPolicy } = await import('/web-sim/browser-policy.mjs');
     const legacy = await loadPolicy('/api/runs/legacy-model');
@@ -40,7 +62,23 @@ try {
   });
   assert.equal(old, 'ppkdc-speed-v1');
   const config = { ...evaluation.config, name: 'original-model' };
-  await page.evaluate(detail => dispatchEvent(new CustomEvent('ppkdc-live-model', { detail })), config);
+  await page.locator('#live-model-picker').click();
+  const liveModel = selectors.locator('[data-resource-id="original-model"]');
+  await liveModel.locator('.resource-preview[data-loaded]').waitFor({ timeout: 35_000 });
+  await liveModel.getByRole('button', { name: '选择 original-model' }).click();
+  assert.match(await page.locator('#live-track-detail').textContent(), new RegExp(config.track));
+  assert.match(await page.locator('#live-kart-detail').textContent(), new RegExp(config.kart));
+  await page.locator('#live-track-picker').click();
+  await selectors.getByRole('searchbox', { name: '按名称或编号查找地图' }).fill('village_R01');
+  await selectors.locator('[data-resource-id="village_R01"] button').click();
+  assert.ok(await page.locator('#play-live-model').isDisabled());
+  await page.locator('#live-track-picker').click();
+  await selectors.getByRole('searchbox', { name: '按名称或编号查找地图' }).fill(config.track);
+  await selectors.locator(`[data-resource-id="${config.track}"] button`).click();
+  await page.locator('#live-kart-picker').click();
+  await selectors.getByRole('heading', { name: '车型汇总' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#play-live-model').click();
   await page.waitForFunction(() => document.querySelector('#game-scene').dataset.result ||
     document.querySelector('#scene-playback-status').textContent.startsWith('无法播放'), null, { timeout: 150_000 });
   const encoded = await page.locator('#game-scene').getAttribute('data-result');
@@ -53,6 +91,7 @@ try {
     page.locator('#save-live-record').click(),
   ]);
   assert.equal(archive.status(), 201, archive.ok() ? undefined : await archive.text());
+  assert.equal((await archive.json()).ids.length, 1);
   console.log('Edge ONNX ran the original vehicle to the same finish as PyTorch.', JSON.stringify(result));
 
   await page.route('**/api/runs/original-model/policy.onnx?generation=*', async route => {
@@ -71,6 +110,7 @@ try {
     return null;
   }, config);
   assert.match(mismatch, /ONNX 文件与封存声明不一致/);
+  assert.deepEqual(errors, []);
   console.log('Compatible legacy inference and corrupt ONNX rejection passed.');
 } finally {
   await browser?.close();

@@ -78,7 +78,7 @@ export function initializeRaceRecords() {
       offset = 0;
       activeRun = '';
       await load(ids[0] ?? '');
-      if (discarded) status.textContent = '按单局保留设置，有 ' + discarded + ' 局未入库。';
+      if (discarded) status.textContent = discarded + ' 局未入库。只有通过验证并进入同赛制前十的完赛才会保存。';
     } catch (error) {
       status.textContent = error.message;
     } finally {

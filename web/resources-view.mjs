@@ -1,52 +1,7 @@
 import { get, post, request } from './shared.mjs';
 import { reloadCatalog } from './race-selection.mjs';
 
-const grades = { 9: '12代 迅', 8: '11代 V1', 7: '10代 X', 6: '9代 9', 5: '8代半 HT+',
-  4: '8代 HT', 3: '7代 Z7', 2: '6代 SR' };
-const olderGrades = [['5代 PRO', 'PRO'], ['4代 R4', 'R4'], ['3代 G3', 'G3'], ['2代 E2', 'E2'], ['1代 C1', 'C1']];
-const vehicleCategories = [grades[9], grades[8], grades[7], grades[6], grades[5], grades[4], '7代半 Z7+', grades[3],
-  grades[2], 'SR-R 特殊', ...olderGrades.map(([name]) => name), '其他', '自定义车型'];
-const mapModes = { speed: '竞速', item: '道具' };
-
-function vehicleGeneration(row) {
-  if (row.custom) return '自定义车型';
-  const { engineGrade, title } = row;
-  if ([2, undefined].includes(engineGrade) && /SR\s*[-–—]\s*R/i.test(title)) return 'SR-R 特殊';
-  if ([3, undefined].includes(engineGrade) && /Z7\+/i.test(title)) return '7代半 Z7+';
-  if (grades[engineGrade]) return grades[engineGrade];
-  if (engineGrade === undefined) {
-    const modern = vehicleCategories.slice(0, 9).find(name => {
-      const token = name.split(' ').at(-1).replace('+', '\\+');
-      return new RegExp('(?:^|[^a-z0-9])' + token + '(?:$|[^a-z0-9+])', 'i').test(title);
-    });
-    if (modern) return modern;
-  }
-  return olderGrades.find(([, token]) => new RegExp('(?:^|[^a-z0-9])' + token + '(?:$|[^a-z0-9])', 'i').test(title))?.[0] ?? '其他';
-}
-
-function resourceCategories(rows, maps) {
-  const all = { id: '', title: maps ? '全部地图' : '全部车型', rows };
-  if (!maps) return [all, ...vehicleCategories.map(title => ({ id: title, title,
-    rows: rows.filter(row => row.generation === title) })).filter(group => group.rows.length)];
-  const themes = new Map();
-  const extras = new Map();
-  for (const row of rows) {
-    if (!themes.has(row.theme)) themes.set(row.theme, { id: row.theme, title: row.themeTitle, order: row.themeOrder, rows: [] });
-    themes.get(row.theme).rows.push(row);
-    if (row.resourceCategory) {
-      const id = row.resourceCategory;
-      if (!extras.has(id)) extras.set(id, { id, title: row.resourceCategoryTitle ?? id, rows: [] });
-      extras.get(id).rows.push(row);
-    }
-  }
-  return [all, ...[...themes.values()].sort((left, right) => left.order - right.order), ...extras.values()];
-}
-
-function element(tag, text) {
-  const node = document.createElement(tag);
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
+import { bytesText, createResourceGallery, galleryElement as element } from './resource-gallery.mjs';
 
 export function initializeResources() {
   const title = get('resources-heading');
@@ -55,13 +10,8 @@ export function initializeResources() {
   let view;
   let revision = 0;
   const filters = { tracks: { category: '', query: '', mode: '' }, vehicles: { category: '', query: '', mode: '' } };
-  const previews = new Set();
-  function clearPreviews() {
-    for (const observer of previews) observer.disconnect();
-    previews.clear();
-  }
+  let disposeGallery;
   const versionName = row => (row.version ? 'KartSim v' + row.version : 'KartSim') + ' · ' + row.revision.slice(0, 8);
-  const bytesText = bytes => (bytes / 1024 ** 2).toFixed(1) + ' MB';
 
   function showVersions(data) {
     const current = data.versions.find(row => row.revision === data.active);
@@ -120,10 +70,7 @@ export function initializeResources() {
 
   function showAssets(type, rows) {
     const maps = type === 'tracks';
-    if (!maps) rows = rows.map(row => ({ ...row, generation: vehicleGeneration(row) }));
-    const state = filters[type];
-    const groups = resourceCategories(rows, maps);
-    if (!groups.some(group => group.id === state.category)) state.category = '';
+    const pageStamp = revision;
     const importLabel = element('label', maps ? '导入地图工坊地图' : '导入车型配置');
     const upload = element('input');
     upload.type = 'file';
@@ -153,65 +100,6 @@ export function initializeResources() {
     imports.className = 'resource-imports';
     imports.append(form, diskLabel);
 
-    const browser = element('div');
-    browser.className = 'resource-browser';
-    const summary = element('aside');
-    const summaryTitle = element('h3', maps ? '地图汇总' : '车型汇总');
-    summaryTitle.id = 'resource-summary';
-    const categories = element('nav');
-    categories.className = 'resource-categories';
-    categories.setAttribute('aria-labelledby', summaryTitle.id);
-    summary.append(summaryTitle, categories);
-
-    const detail = element('section');
-    detail.className = 'resource-detail';
-    const detailTitle = element('h3');
-    detailTitle.id = 'resource-category-title';
-    detail.setAttribute('aria-labelledby', detailTitle.id);
-    const tools = element('div');
-    tools.className = 'resource-filter';
-    const filter = element('input');
-    filter.type = 'search';
-    filter.placeholder = maps ? '按名称或编号查找地图' : '按名称或编号查找车型';
-    filter.setAttribute('aria-label', filter.placeholder);
-    filter.value = state.query;
-    tools.append(filter);
-    if (maps) {
-      const mode = element('select');
-      mode.setAttribute('aria-label', '按赛制筛选');
-      mode.add(new Option('全部赛制', ''));
-      for (const [id, title] of Object.entries(mapModes)) mode.add(new Option(title, id));
-      mode.value = state.mode;
-      mode.addEventListener('change', () => { state.mode = mode.value; shown = 24; render(); });
-      tools.append(mode);
-    }
-    const list = element('ul');
-    list.className = 'resource-cards';
-    list.id = 'resource-cards';
-    list.dataset.type = type;
-    const count = element('small');
-    count.className = 'muted';
-    count.setAttribute('role', 'status');
-    const more = element('button', '显示更多');
-    more.type = 'button';
-    const none = element('p', maps ? '没有符合条件的地图。' : '没有符合条件的车型。');
-    none.className = 'muted';
-    const pageStamp = revision;
-    let shown = 24;
-    const buttons = new Map();
-    for (const group of groups) {
-      const button = element('button');
-      button.type = 'button';
-      button.setAttribute('aria-controls', list.id);
-      button.append(element('span', group.title), element('small', String(group.rows.length)));
-      button.addEventListener('click', () => { state.category = group.id; shown = 24; render(); });
-      categories.append(button);
-      buttons.set(group.id, button);
-    }
-    detail.append(detailTitle, tools, count, list, none, more);
-    browser.append(summary, detail);
-    body.replaceChildren(imports, browser);
-
     async function run(task, notice) {
       for (const input of body.querySelectorAll('input, button')) input.disabled = true;
       status.textContent = notice;
@@ -229,50 +117,14 @@ export function initializeResources() {
         if (pageStamp === revision) for (const input of body.querySelectorAll('input, button')) input.disabled = false;
       }
     }
-    function card(row) {
-      const item = element('li');
-      item.dataset.resourceId = row.id;
-      const media = element('div');
-      media.className = 'resource-preview';
-      const photo = element('img');
-      photo.alt = '';
-      photo.loading = 'lazy';
-      const placeholder = element('small', maps ? '暂无地图预览' : row.ready ? '正在生成车图' : '安装资源后可查看车图');
-      photo.onload = () => { media.dataset.loaded = ''; placeholder.hidden = true; };
-      photo.onerror = () => { delete media.dataset.loaded; placeholder.hidden = false; };
-      media.append(placeholder, photo);
-      if (maps && row.photo) photo.src = '/api/track/photo?' + new URLSearchParams({ track: row.id, resource: 1 });
-      if (!maps && row.ready) {
-        const observer = new IntersectionObserver(entries => {
-          if (!entries.some(entry => entry.isIntersecting)) return;
-          observer.disconnect();
-          previews.delete(observer);
-          void import('./kart-preview.mjs').then(module => module.kartSnapshot(row)).then(src => {
-            photo.src = src;
-          }, () => { placeholder.textContent = '车图暂不可用'; });
-        });
-        observer.observe(item);
-        previews.add(observer);
-      }
-
-      const description = element('div');
-      const metadata = maps ? [row.themeTitle, mapModes[row.gameType], row.laps && row.laps + ' 圈'] :
-        [row.generation, { 1: '道具', 2: '竞速' }[row.kartType]];
-      const ready = row.blocked ? '已移除' : row.ready ? '就绪' : row.needsCheck && !row.missing.length ? '待验证启用' :
-        row.reason ?? '缺少画面资源';
-      const size = row.bytes > 0 ? bytesText(row.installedBytes) + ' / ' + bytesText(row.bytes) : '';
-      const condition = element('small', ready);
-      condition.className = row.ready ? 'resource-ready' : 'muted';
-      description.append(element('strong', row.title), element('small', [row.id, ...metadata, size].filter(Boolean).join(' · ')), condition);
-
-      const actions = element('div');
-      actions.className = 'actions';
+    function assetActions(row) {
+      const actions = [];
       if (row.manageable !== false && !row.custom && (!row.ready || row.blocked)) {
         const enable = element('button', row.blocked ? '恢复' : row.needsCheck && !row.missing.length ? '验证启用' : '下载所需资源');
         enable.type = 'button';
         enable.addEventListener('click', () => void run(() => post('/api/resources/' + type + '/enable', { id: row.id }),
           '正在准备资源并验证运行。'));
-        actions.append(enable);
+        actions.push(enable);
       }
       if (row.installedBytes > 0 && !row.blocked) {
         const remove = element('button', '移除');
@@ -282,28 +134,13 @@ export function initializeResources() {
             void run(() => post('/api/resources/' + type + '/disable', { id: row.id }), '正在移除资源。');
           }
         });
-        actions.append(remove);
+        actions.push(remove);
       }
-      item.append(media, description);
-      if (actions.childElementCount) item.append(actions);
-      return item;
+      return actions;
     }
-    function render() {
-      clearPreviews();
-      const group = groups.find(group => group.id === state.category);
-      const needle = state.query.trim().toLowerCase();
-      const matched = group.rows.filter(row => (!state.mode || row.gameType === state.mode) &&
-        `${row.title} ${row.id}`.toLowerCase().includes(needle));
-      for (const [id, button] of buttons) button.setAttribute('aria-pressed', String(id === group.id));
-      detailTitle.textContent = group.title;
-      count.textContent = `${matched.length} ${maps ? '张地图' : '款车型'} · ${matched.filter(row => row.ready).length} 项就绪`;
-      list.replaceChildren(...matched.slice(0, shown).map(card));
-      none.hidden = matched.length > 0;
-      more.hidden = matched.length <= shown;
-    }
-    filter.addEventListener('input', () => { state.query = filter.value; shown = 24; render(); });
-    more.addEventListener('click', () => { shown += 24; render(); });
-    render();
+    const gallery = createResourceGallery(type, rows, filters[type], assetActions);
+    disposeGallery = gallery.dispose;
+    body.replaceChildren(imports, gallery.browser);
 
     disk.addEventListener('change', () => {
       const file = disk.files[0];
@@ -335,7 +172,7 @@ export function initializeResources() {
   }
 
   async function load(page) {
-    clearPreviews();
+    disposeGallery?.();
     view = page;
     const stamp = ++revision;
     title.textContent = { 'resources-client': '网页游戏端', 'resources-tracks': '地图', 'resources-vehicles': '车型' }[view];
@@ -359,6 +196,6 @@ export function initializeResources() {
 
   addEventListener('ppkdc-page', event => {
     if (event.detail.startsWith('resources-')) void load(event.detail);
-    else { clearPreviews(); revision += 1; }
+    else { disposeGallery?.(); revision += 1; }
   });
 }

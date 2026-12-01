@@ -57,7 +57,7 @@ try {
       settings: { nSteps: 64, batchSize: 32, nEpochs: 1, environments: 4, wallBudgetSeconds: 18, stallSeconds: 1 } }) });
   assert.equal(dispatched.status, 202, dispatched.ok ? undefined : await dispatched.text());
   first = (await dispatched.json()).name;
-  await page.locator('#current-job-cards').getByText(first, { exact: true }).waitFor();
+  await page.locator('#current-job-cards [data-job="' + first + '"]').waitFor();
   const processes = await until(async tasks => {
     const task = tasks.find(job => job.name === first);
     if (!task || !['running', 'evaluating'].includes(task.status) || !task.pid) return null;
@@ -89,7 +89,9 @@ try {
   assert.ok(settled.every(task => task.completedSegments >= 1 && task.recoverable));
   const later = await open();
   await later.goto(origin + '/web/#training-history');
-  await later.locator('#task-list').selectOption(first);
+  const finishedRow = later.locator('#history-list tr[data-job="' + first + '"]');
+  await finishedRow.locator('summary').click();
+  await finishedRow.getByRole('button', { name: '查看任务详情' }).click();
   await later.locator('#job-status').filter({ hasText: /已暂停/ }).waitFor();
   assert.equal(inputRequests, 0);
   const result = { closedSeconds, processes, jobs: settled.map(job => ({ seed: job.seed, completedSegments: job.completedSegments,

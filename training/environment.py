@@ -33,11 +33,20 @@ def worker_settings(settings):
     return {**settings, **({"physics": "kartsim-vehicle-v1"} if settings["originalVehicle"] else {})}
 
 
+def driving_spaces(mode, settings):
+    if mode not in ("speed", "full"):
+        raise ValueError(f"Unknown control mode {mode!r}")
+    full = mode == "full"
+    actions = FULL_ACTIONS + (tuple(mask | 64 for mask in FULL_ACTIONS) if settings["instant"] else ())
+    action_space = (gym.spaces.MultiDiscrete(ACTION_HEADS) if full and settings["multiHeadActions"]
+                    else gym.spaces.Discrete(len(actions) if full else len(OFFSETS)))
+    dimensions = 27 if full and settings["extendedObservation"] else 12 if full else 4
+    return gym.spaces.Box(-np.inf, np.inf, (dimensions,), np.float32), action_space, actions
+
+
 class KartSimEnvironment(gym.Env):
     def __init__(self, timeout_ms=None, mode="speed", track=DEFAULT_TRACK, kart=DEFAULT_KART, settings=None, capture=False,
                  course=None, batch=None, slot=0):
-        if mode not in ("speed", "full"):
-            raise ValueError(f"Unknown control mode {mode!r}")
         self.mode = mode
         self.track = track
         self.kart = kart
@@ -47,12 +56,8 @@ class KartSimEnvironment(gym.Env):
         full = mode == "full"
         self.multi_head = full and self.settings['multiHeadActions']
         self.extended_observation = full and self.settings['extendedObservation']
-        self.full_actions = FULL_ACTIONS + (tuple(mask | 64 for mask in FULL_ACTIONS) if self.settings['instant'] else ())
+        self.observation_space, self.action_space, self.full_actions = driving_spaces(mode, self.settings)
         self.ticks = self.settings['fullTicks' if full else 'speedTicks']
-        self.action_space = (gym.spaces.MultiDiscrete(ACTION_HEADS) if self.multi_head
-                             else gym.spaces.Discrete(len(self.full_actions) if full else len(OFFSETS)))
-        dimensions = 27 if self.extended_observation else 12 if full else 4
-        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (dimensions,), np.float32)
         self.timeout_ms = timeout_ms if timeout_ms is not None else self.settings['timeoutSeconds'] * 1000
         self.batch = batch
         self.slot = slot
@@ -119,6 +124,7 @@ class KartSimEnvironment(gym.Env):
         self.state = frame["state"]
         self.read_identity(frame)
         self.telemetry = frame['telemetry']
+        self.resources = frame.get('resources', {})
         if self.capture:
             self.edges.extend(frame.get('edges', []))
         return np.asarray(frame["observation"], dtype=np.float32)
@@ -188,6 +194,8 @@ class KartSimEnvironment(gym.Env):
         stalled = state["timeMs"] - self.progress_time >= self.boundaries['stallSeconds'] * 1000
         timeout = state["timeMs"] >= self.episode_timeout
         finished = state["finished"]
+        drill_clear = bool(self.practice and self.practice['kind'] == 'drill' and
+                           state['section'] != self.practice['section'] and state['distance'] > previous['distance'])
         settings = self.settings
         progress = state['distance'] - previous['distance']
         crashes = state['crashes'] - previous['crashes']
@@ -209,7 +217,7 @@ class KartSimEnvironment(gym.Env):
             self.reward_components[key] += value
         reward = sum(components.values())
         self.episode_reward += reward
-        outcome = "finished" if finished else "stalled" if stalled else "timeout" if timeout else "running"
+        outcome = "drill-clear" if drill_clear else "finished" if finished else "stalled" if stalled else "timeout" if timeout else "running"
         info = {**state, "outcome": outcome, "physicalSteps": state["ticks"] - previous["ticks"]}
         if outcome != "running":
             info["episode"] = {"r": self.episode_reward, "l": len(self.actions), "t": state["timeMs"] / 1000}
@@ -218,7 +226,8 @@ class KartSimEnvironment(gym.Env):
             if self.capture:
                 info['edges'] = self.edges
                 info['cruise'] = self.cruise
-        return observation, reward, finished or stalled, bool(timeout and not (finished or stalled)), info
+        terminated = finished or stalled or drill_clear
+        return observation, reward, terminated, bool(timeout and not terminated), info
 
     def snapshot(self):
         return {

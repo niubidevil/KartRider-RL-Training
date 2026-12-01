@@ -25,28 +25,25 @@
 .desk-import input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 #model-transfer-status:empty, #form-message:empty, #job-action-status:empty, #current-action-status:empty,
 #monitor-action-status:empty { display: none; }
-.setup-context.catalog { position: static; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(10rem, .8fr); align-items: start; gap: .75rem; }
-.setup-context details { min-width: 0; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: .65rem; background: var(--inset); }
-.setup-context details[open] { border-color: var(--accent); }
-.setup-context details > summary { display: block; margin: 0; border-radius: inherit; }
-.setup-context summary::-webkit-details-marker { display: none; }
-.setup-context summary:hover .picker-affordance { color: var(--text); }
+.setup-context.catalog { position: static; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: .75rem; }
+.setup-context .selection-card { display: block; align-self: stretch; min-width: 0; margin: 0; padding: 0; text-align: left;
+  border: 1px solid var(--border); border-radius: .65rem; background: var(--inset); color: var(--text); }
+.setup-context .selection-card:not(:disabled):hover { border-color: var(--accent); }
 .setup-art { display: grid; height: clamp(4.5rem, 10vw, 7.75rem); place-items: center; overflow: hidden; border-radius: .6rem .6rem 0 0; position: relative; color: var(--muted); }
 .setup-art img, .setup-art canvas { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; object-fit: cover; }
+.model-art { background: radial-gradient(ellipse at 50% 30%, var(--surface-strong), var(--inset)); }
 .track-art { background: var(--surface-strong); }
 .kart-art { background: radial-gradient(ellipse at 50% 42%, var(--surface-strong), var(--inset)); }
-.kart-art img { object-fit: contain; padding: .3rem; }
+.setup-art:is(.kart-art, .model-art) img { object-fit: contain; padding: .3rem; }
+.setup-art:has(img:not([hidden])) .art-placeholder { visibility: hidden; }
 .kart-art:has(img:not([hidden])) svg { visibility: hidden; }
 .kart-silhouette { max-width: 72%; opacity: .72; }
 .setup-caption { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .25rem .65rem;
   padding: .55rem .7rem; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .setup-caption small { display: block; font-size: .76rem; }
 .picker-affordance { color: var(--accent); font-size: .8rem; }
-.picker-body { border-top: 1px solid var(--border); padding: .2rem .6rem .6rem; }
-.picker-body .course-options { max-height: 12rem; }
-.setup-machine { display: grid; align-content: center; align-self: start; gap: .25rem; min-height: calc(clamp(4.5rem, 10vw, 7.75rem) + 3.6rem);
-  padding: .85rem; background: var(--inset); border: 1px solid var(--border); border-radius: .65rem; }
-.setup-machine p { margin: 0; }
+#training-model-name-field { margin-top: .75rem; max-width: 25rem; }
+#live-model-status:empty { display: none; }
 .setup-modes { padding: .75rem 0; margin-bottom: .7rem; border-bottom: 1px solid var(--border); }
 .setup-modes a { background: var(--inset); border: 1px solid var(--border); border-radius: .4rem; }
 .training-start { grid-column: 1; align-self: start; min-width: 0; }
@@ -74,21 +71,136 @@
   background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: .65rem; overflow-wrap: anywhere; }
 .desk-dialog::backdrop { background: #080d18ac; }
 .desk-dialog form { display: block; }
+.desk-dialog.selection-gallery { width: min(72rem, calc(100% - 1.5rem)); padding-top: 0; }
+.selection-gallery .desk-heading { position: sticky; top: 0; z-index: 2; padding: .8rem 0; margin: 0; background: var(--surface); }
+.selection-gallery .desk-heading h2 { margin: 0; }
+.selection-gallery li:has([aria-current="true"]) { border-color: var(--accent); }
 .desk-dialog .metrics { border-bottom: 1px solid var(--border); padding-bottom: .8rem; }
 .desk-dialog dd, .job-card dd { font-variant-numeric: tabular-nums; }
 .analysis-samples { padding-inline-start: 1.3rem; max-height: 13rem; overflow: auto; }
 .analysis-samples li + li { margin-top: .25rem; }
-#task-overview .task-row-photo { width: 3.6rem; height: 2rem; margin-inline-end: .45rem; border-radius: .25rem; object-fit: cover; }
-#task-overview .task-row-identity { display: flex; align-items: center; }
-:root[data-page="training-history"] :is(.monitor-panel .chart-actions, #evaluation-cards, #evaluation-empty, .monitor-toolbar h3) { display: none; }
+.history-filters { display: flex; flex-wrap: wrap; gap: .65rem; }
+.history-filters label { flex: 1 1 9rem; min-width: 0; }
+.history-filters select { width: 100%; }
+.history-route { display: flex; align-items: center; gap: .45rem; min-width: 9rem; }
+.history-route img { width: 3.5rem; height: 2rem; border-radius: .25rem; object-fit: cover; }
+.history-table :is(th, summary) { white-space: nowrap; }
+.history-table details p { margin: .35rem 0; }
+.history-table pre { max-width: 18rem; max-height: 14rem; overflow: auto; }
 @media (max-width: 47rem) {
   .setup-context.catalog { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .setup-machine { grid-column: 1 / -1; min-height: auto; grid-template-columns: auto 1fr; align-items: center; }
   .setup-dock { position: static; }
   .training-start, .training-panel .training-choice { grid-column: 1 / -1; }
 }
 @media (max-width: 25rem) {
-  .setup-machine { display: block; }
   .setup-caption { padding: .5rem; }
   .job-card-identity img { width: 3.8rem; }
+}
+
+.training-context.catalog {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: stretch;
+}
+.training-context :is(.selection-card, .setup-machine) {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  align-items: center;
+  gap: .5rem .7rem;
+  min-width: 0;
+  min-height: 7rem;
+  padding: .7rem .8rem;
+  border: 1px solid var(--border);
+  border-radius: .65rem;
+  background: var(--inset);
+}
+.training-context .selection-card { grid-template-columns: min(31%, 6rem) minmax(0, 1fr); }
+.setup-card-head { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; }
+.setup-label { color: var(--muted); font-size: .8rem; font-weight: 650; }
+.training-context .setup-art { width: 100%; height: auto; aspect-ratio: 4 / 3; border-radius: .35rem; }
+.training-context .kart-silhouette { width: 72%; height: auto; }
+.training-context .setup-caption { display: grid; align-content: center; gap: .15rem; min-width: 0; padding: 0; border: 0; }
+.training-context .setup-caption strong { font-size: 1rem; line-height: 1.3; }
+.training-context .selection-card strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+@media (max-width: 60rem) {
+  .training-context.catalog { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 34rem) {
+  .training-context.catalog { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Task pages share the visual hierarchy of the KartSim-Train monitor. */
+.task-card { padding: clamp(.65rem, 1.4vw, 1.2rem); }
+.task-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1rem; }
+.task-art, .task-meta, .task-plan, .task-score-head, .task-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem .7rem; }
+.task-identity { flex: 1 1 15rem; min-width: 0; overflow-wrap: anywhere; }
+.task-identity h3 { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
+.task-state { white-space: nowrap; }
+.task-meta, .task-score-head > span, .task-delta { color: var(--muted); font-size: .8rem; }
+.task-meta { margin-top: .45rem; }
+.task-card .task-plan progress { width: 4.5rem; height: .45rem; margin: 0; }
+.task-resource { display: inline-grid; align-items: center; gap: .25rem; font-size: .8rem; }
+.task-art .task-resource { width: 5.25rem; align-self: flex-start; overflow-wrap: anywhere; }
+.task-thumb { display: grid; place-items: center; position: relative; width: 100%; aspect-ratio: 16 / 10; overflow: hidden; border-radius: .35rem; background: var(--surface-strong); color: var(--muted); }
+.task-thumb img { position: absolute; width: 100%; height: 100%; inset: 0; object-fit: cover; }
+.task-thumb.kart img { object-fit: contain; }
+.task-performance { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: .85rem; margin: 1rem 0; }
+.task-performance section, .task-pace, .task-details { padding: .7rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--surface); min-width: 0; }
+.task-performance h4 { margin: 0 0 .5rem; font-size: .86rem; }
+.task-performance > section:first-child { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: .5rem; }
+.task-performance > section:first-child > h4 { grid-column: 1/-1; margin: 0; }
+.task-score { min-width: 0; padding: .55rem; border-radius: .35rem; background: var(--inset); }
+.task-score-head strong, .task-metrics dd, .task-trend small, .task-history-table td { font-variant-numeric: tabular-nums; }
+.task-score-head strong { font-size: 1.2rem; }
+.task-score:first-of-type .task-score-head strong { color: var(--gold); }
+.task-score:last-of-type .task-score-head strong { color: var(--accent); }
+.task-race-metrics, .task-pace { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .35rem; margin: .35rem 0 0; }
+.task-race-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.task-race-metrics dt, .task-pace dt, .task-param-list dt { color: var(--muted); font-size: .76rem; }
+.task-race-metrics dd, .task-pace dd, .task-param-list dd { margin: .15rem 0 0; font-size: .88rem; }
+.task-pace dd { font-weight: 650; }
+.task-pace { margin-bottom: .65rem; }
+.task-delta { display: inline-block; margin-inline-start: .35rem; }
+.task-delta[data-direction="faster"] { color: var(--green); }
+.task-delta[data-direction="slower"] { color: var(--error); }
+.task-trend { display: flex; flex-direction: column; justify-content: space-between; }
+.task-trend svg { width: 100%; height: 5.7rem; overflow: visible; }
+.task-trend svg circle { fill: var(--accent); }
+.trend-path { stroke: var(--accent); stroke-width: 2; }
+.trend-median { stroke: var(--muted); stroke-dasharray: 4 4; }
+.trend-empty { text-align: center; color: var(--muted); margin: .65rem 0; }
+.task-details summary, #history-filters summary { color: var(--text); font-weight: 600; }
+.task-details .task-config { margin: .65rem 0; }
+.task-param-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .6rem; margin: .6rem 0; }
+.task-param-list dd, .lineage-list { overflow-wrap: anywhere; }
+.lineage-list { padding-inline-start: 1.45rem; }
+.lineage-list li { margin-bottom: 1rem; }
+.lineage-list :is(h3, p) { margin: .4rem 0; }
+#history-filters { width: fit-content; max-width: 100%; margin: .5rem 0; }
+#history-filters[open] { width: 100%; }
+#history-filters .history-filters { margin: .65rem 0; }
+.task-history-wrap { max-height: none; }
+.task-history-table { width: 100%; font-size: .85rem; }
+.task-history-table :is(th,td) { white-space: nowrap; vertical-align: top; }
+.task-history-table th { text-align: start; }
+.task-history-table .task-resource { display: inline-flex; }
+.task-history-table .task-thumb { width: 3.5rem; }
+.task-menu > summary { display: inline-grid; place-items: center; width: 2.35rem; min-height: 2rem; border: 1px solid var(--border); border-radius: .4rem; cursor: pointer; font-size: 1.1rem; list-style: none; }
+.task-menu > summary::-webkit-details-marker { display: none; }
+.task-menu-items { display: grid; justify-items: stretch; gap: .3rem; width: 11.5rem; margin: .4rem 0; }
+.task-menu-items strong { white-space: normal; overflow-wrap: anywhere; }
+.task-menu-items :is(button,a), .task-controls :is(button,a) { min-height: 2rem; padding: .25rem .6rem; font-size: .82rem; }
+#task-inspector, #training-analysis { width: min(58rem, calc(100% - 1.5rem)); }
+#task-inspector canvas { max-width: 100%; }
+#training-analysis .task-performance { margin-top: .5rem; }
+@media (max-width: 74rem) {
+  .task-performance { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 47.5rem) {
+  .task-performance > section:first-child { grid-template-columns: minmax(0, 1fr); }
+  .task-card-head { align-items: flex-start; }
+  .task-identity { flex-basis: 13rem; }
+  .task-history-table { min-width: 50rem; }
+}
+@media (max-width: 28rem) {
+  .task-pace, .task-race-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

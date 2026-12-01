@@ -15,7 +15,7 @@ export function buildStandings(runs, jobs, activeRevision, imported = [], remove
     const laps = race.laps ?? spec.laps ?? null;
     const raceMode = race.raceMode ?? spec.raceMode ?? null;
     const trackHash = race.trackHash ?? spec.trackHash ?? null;
-    const key = JSON.stringify([gameRevision, track, trackHash, raceMode, laps]);
+    const key = JSON.stringify([gameRevision, track, trackHash, raceMode, laps, race.scope ?? null]);
     const best = { track, kart, gameRevision, trackHash, laps, raceMode, time: race.timeMs,
       run, recordId, source: race.source };
     if (!groups.has(key) || groups.get(key).time > best.time) groups.set(key, best);
@@ -27,7 +27,7 @@ export function buildStandings(runs, jobs, activeRevision, imported = [], remove
   }
   for (const run of runs) {
     const candidates = run.standard ? [run.standard.candidate] : run.candidate;
-    const baselines = run.standard ? [run.standard.baseline] : run.baseline;
+    const baselines = run.standard?.baseline ? [run.standard.baseline] : run.baseline;
     candidates.forEach((race, index) => {
       const id = race.raceRecord ? 'local~' + run.name + '~' + race.raceRecord
         : run.hasKeys ? 'legacy~' + run.name + '~' + index : undefined;
@@ -48,7 +48,8 @@ export function buildStandings(runs, jobs, activeRevision, imported = [], remove
     if (record.stage === 'diagnostic') continue;
     const source = record.id?.includes('~probe-') ? '阶段测跑' :
       ({ training: '训练采样', evaluation: '模型评估', baseline: '规则基线' })[record.stage] ?? '导入记录';
-    add(record.configuration, { timeMs: record.timeMs, outcome: 'finished', source, scenario: record.scenario }, record.run, record.id);
+    add(record.configuration, { timeMs: record.timeMs, outcome: 'finished', source, scenario: record.scenario,
+      scope: record.scope }, record.run, record.id);
   }
   return { trackStats, bestRaces: [...groups.values()].sort((a, b) => a.track.localeCompare(b.track) || a.time - b.time) };
 }

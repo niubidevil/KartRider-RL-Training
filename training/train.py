@@ -29,7 +29,7 @@ from publication import generation_path, latest_path, publish, replace_json
 from race_rollout import learn_race_batch, race_step_budget
 from runtime_probe import working_set
 from scenarios import CRUISE, DEBUG, QUALIFICATION, SCENARIO_HASH, STANDARD, VERSION, evaluation_identity
-from settings import DEFAULTS, driving_contract, policy_contract, validated
+from settings import LEGACY_DEFAULTS, driving_contract, driving_settings, policy_contract, saved_settings, validated
 
 def emit(event, **fields):
     print(json.dumps({"event": event, **fields}, allow_nan=False), flush=True)
@@ -67,7 +67,7 @@ class Progress(BaseCallback):
                     "reward": info["episode"]["r"],
                     "laps": self.environment.lap_target if self.environment is not None else None,
                     "raceMode": self.environment.race_mode if self.environment is not None else None,
-                    "raceRecord": recording if self.record_directory is not None else None,
+                    "raceRecord": recording if self.environment is not None else None,
                     "telemetry": info['telemetry'], "rewardComponents": info['rewardComponents'],
                 })
         return True
@@ -79,6 +79,7 @@ def evaluate(environment, model, cruise, qualification=False, capture=False, sce
     trajectory = []
     segments = []
     previous = environment.state
+    distance_samples = [(previous['distance'], previous['timeMs'])]
     states = sha256() if scenario else None
     handover = environment.state
     split_start = 0
@@ -89,6 +90,7 @@ def evaluate(environment, model, cruise, qualification=False, capture=False, sce
             action = model.predict(observation, deterministic=True)[0]
             observation, _, terminated, truncated, info = environment.step(action)
         trajectory.append([info["timeMs"], info["position"]["x"], info["position"]["z"]])
+        distance_samples.append((info['distance'], info['timeMs']))
         if states is not None:
             states.update(json.dumps(environment.state, sort_keys=True, separators=(",", ":"), allow_nan=False).encode())
             states.update(b"\n")
@@ -105,6 +107,12 @@ def evaluate(environment, model, cruise, qualification=False, capture=False, sce
             }
             if capture:
                 result['edges'] = environment.edges
+                result.update(environment.resources)
+                if info['outcome'] == 'finished':
+                    threshold = info['distance'] - 500
+                    if distance_samples[0][0] <= threshold:
+                        crossing = next(at for distance, at in distance_samples if distance >= threshold)
+                        result['final500Ms'] = info['timeMs'] - crossing
             if states is not None:
                 launch = [handover[key] for key in ("position", "forward", "speedKmh")]
                 result.update(scenario=scenario, handoverTick=handover["ticks"], decisions=len(trajectory),
@@ -138,6 +146,11 @@ def configure_cpu(cores):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
+def parent_manifest(policy):
+    metadata = policy.with_name("policy.json")
+    return json.loads(metadata.read_bytes()) if metadata.is_file() else {}
+
+
 def make_model(args, vector_env, settings, environment):
     device = getattr(args, "device", None) or "cpu"
     learning_rate = args.learning_rate if args.learning_rate is not None else 0.0003
@@ -145,9 +158,10 @@ def make_model(args, vector_env, settings, environment):
                clip_range=settings['clipRange'], ent_coef=settings['entCoef'], target_kl=settings['targetKl'] or None,
                n_steps=settings['nSteps'] // vector_env.num_envs, batch_size=settings['batchSize'], n_epochs=settings['nEpochs'])
     if args.resume:
-        manifest = args.resume.with_name("policy.json")
-        parent = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else {}
-        expected_format = "ppkdc-full-v1" if args.policy_mode == "full" else "ppkdc-speed-v1"
+        initialize = bool(args.derive_from or getattr(args, 'fastest_only', False))
+        parent = parent_manifest(args.resume)
+        parent_settings = saved_settings(parent.get('settings'))
+        formats = ("ppkdc-full-v1", "ppkdc-full-v2") if args.policy_mode == "full" else ("ppkdc-speed-v1",)
         if (parent.get("track", DEFAULT_TRACK), parent.get("kart", DEFAULT_KART)) != (args.track, args.kart):
             raise ValueError("The source policy belongs to a different track or vehicle.")
         for key, actual in (('gameRevision', GAME_REVISION), ('trackHash', environment.track_hash),
@@ -155,14 +169,14 @@ def make_model(args, vector_env, settings, environment):
                             ('raceMode', environment.race_mode)):
             if parent.get(key) is not None and parent[key] != actual:
                 raise ValueError(f"The source policy uses incompatible race data ({key}).")
-        if parent.get("format", expected_format) not in (expected_format, "ppkdc-full-v2") or (
-                policy_contract(validated(parent.get('settings')), args.policy_mode) != policy_contract(settings, args.policy_mode)):
+        if parent.get("format", formats[0]) not in formats or (
+                policy_contract(parent_settings, args.policy_mode) != policy_contract(settings, args.policy_mode)):
             raise ValueError("The source policy uses a different control mode.")
-        if validated(parent.get('settings'))['environments'] != settings['environments'] and not args.derive_from:
+        if parent_settings['environments'] != settings['environments'] and not initialize:
             raise ValueError("Changing the source sampling topology requires a derived task.")
-        if parent.get("trainingDevice", "cpu") != device and not args.derive_from:
+        if parent.get("trainingDevice", "cpu") != device and not initialize:
             raise ValueError("Changing the source training device requires a derived task.")
-        if args.derive_from:
+        if initialize:
             source = PPO.load(args.resume, device="cpu")
             model = PPO("MlpPolicy", vector_env, seed=args.seed, device=device, **ppo,
                         policy_kwargs={"net_arch": source.policy.net_arch})
@@ -246,6 +260,7 @@ def race_record(environment, result, stage, steps):
         'actionIds': {'0': 'left', '1': 'right', '2': 'forward', '3': 'brake/reverse', '4': 'drift', '5': 'nitro', '8': 'instant'},
         'columns': ['milliseconds_since_GO', 'DrivingAction', 'down_1_or_up_0'],
         'stage': stage, 'steps': steps, 'outcome': result['outcome'], 'durationMs': result['timeMs'],
+        'createdAt': time_ns() // 1_000_000,
         'crashes': result['crashes'], 'edges': result['edges'], 'section': result['section'],
         'completedLaps': max(0, result['lap'] - 1),
         **({'scenario': result['scenario']} if 'scenario' in result else {}),
@@ -265,7 +280,9 @@ def build_segment(staging, environment, model, config, attempt):
         raise ValueError("The saved evaluation scenario set is unavailable.")
     qualification = bool(scenario_plan) or tuple(speeds) == QUALIFICATION_CRUISES
     evaluation_start = perf_counter()
-    if not target_races or qualification or course:
+    ranked = config.get('rankedRecords', False)
+    fastest_only = config.get('fastestOnly', False)
+    if not target_races or qualification or course or ranked:
         emit("evaluating", steps=model.num_timesteps, completedRaces=config["completedRaces"])
 
     def run_evaluations(driver, stage, prefix):
@@ -276,20 +293,29 @@ def build_segment(staging, environment, model, config, attempt):
         for index, (speed, scenario) in enumerate(cases, start=1):
             race = evaluate(environment, driver, speed, qualification or bool(course), capture=True, scenario=scenario)
             index_name = f'{prefix}-{model.num_timesteps:012d}-{index:03d}-{attempt}'
-            save_json(records_dir / (index_name + '.json'), race_record(environment, race, stage, model.num_timesteps))
+            if not ranked or (stage == 'evaluation' and scenario == STANDARD and race['outcome'] == 'finished'):
+                save_json(records_dir / (index_name + '.json'), race_record(environment, race, stage, model.num_timesteps))
             race.pop('edges')
             race['raceRecord'] = index_name
             results.append(race)
         return results
 
-    if not target_races or qualification or course:
+    if fastest_only:
+        race = evaluate(environment, model, CRUISE, capture=True, scenario=STANDARD)
+        record = f'eval-{model.num_timesteps:012d}-000-{attempt}'
+        if race['outcome'] == 'finished':
+            save_json(records_dir / (record + '.json'), race_record(environment, race, 'evaluation', model.num_timesteps))
+        race.pop('edges')
+        race['raceRecord'] = record
+        candidates, baselines = [race], []
+    elif qualification or course or (not ranked and not target_races):
         candidates = run_evaluations(model, 'evaluation', 'eval')
         baselines = run_evaluations(None, 'baseline', 'baseline')
     else:
         candidates, baselines = [], []
     grade, ticks, instant, launch, inventory = driving_contract(settings, mode)
     protocol = f"kart{kart}-full-input-v1" if mode == "full" else f"kart{kart}-speed-offset-v1"
-    if driving_contract(settings, mode) != driving_contract(DEFAULTS, mode):
+    if driving_contract(settings, mode) != driving_contract(LEGACY_DEFAULTS, mode):
         protocol += f'-grade{grade}-ticks{ticks}-instant{int(instant)}-start{int(launch)}-nitro{int(inventory)}'
     report = {
         "steps": model.num_timesteps, "config": config,
@@ -298,7 +324,9 @@ def build_segment(staging, environment, model, config, attempt):
         "candidate": candidates,
         "metrics": {**config.get("metrics", {}), "evaluationSeconds": perf_counter() - evaluation_start},
     }
-    if scenario_plan:
+    if fastest_only:
+        report.update(standard={'candidate': candidates[0]}, publishedAt=time_ns() // 1_000_000)
+    elif scenario_plan:
         holdout_size = len(QUALIFICATION)
         report.update(evaluationPlan=scenario_plan, baseline=baselines[:holdout_size], candidate=candidates[:holdout_size],
                       standard={"candidate": candidates[holdout_size], "baseline": baselines[holdout_size]},
@@ -309,7 +337,18 @@ def build_segment(staging, environment, model, config, attempt):
     elif course:
         report.update(candidate=[], baseline=[], standard={"candidate": candidates[0], "baseline": baselines[0]},
                       debug={"candidate": candidates[1:], "baseline": baselines[1:]})
-    if course:
+    elif ranked:
+        standard = {}
+        for driver, stage, prefix in ((model, 'evaluation', 'eval'), (None, 'baseline', 'baseline')):
+            race = evaluate(environment, driver, CRUISE, capture=True, scenario=STANDARD)
+            index_name = f'{prefix}-{model.num_timesteps:012d}-000-{attempt}'
+            if driver is not None and race['outcome'] == 'finished':
+                save_json(records_dir / (index_name + '.json'), race_record(environment, race, stage, model.num_timesteps))
+            race.pop('edges')
+            standard['candidate' if driver is not None else 'baseline'] = {**race, 'raceRecord': index_name}
+        report.update(candidate=[standard['candidate']], baseline=[standard['baseline']], standard=standard,
+                      debug={'candidate': [], 'baseline': []})
+    if course and not fastest_only:
         report["courseReview"] = development_gate(report["standard"]["candidate"], report["debug"]["candidate"])
     report["generation"] = f"{model.num_timesteps:012d}-{attempt}"
     model.save(staging / 'policy.zip')
@@ -353,6 +392,22 @@ def publish_segment(output, environment, model, config, attempt):
     return publish(output, generation, build, compare)
 
 
+def protect_fastest(output, model, config, best, result, rollback):
+    regressed = best and (result['outcome'] != 'finished' or
+                         result['timeMs'] > best['timeMs'] + max(2000, best['timeMs'] * 0.03))
+    config['regressedRaces'] = config.get('regressedRaces', 0) + 1 if regressed else 0
+    if not rollback or config['regressedRaces'] < 3:
+        return
+    best_model = PPO.load(generation_path(output, best['generation']) / 'policy.zip', device='cpu')
+    model.policy.load_state_dict(best_model.policy.state_dict())
+    rate = max(0.000001, config['learningRate'] * 0.5)
+    model.policy.optimizer = model.policy.optimizer_class(model.policy.parameters(), lr=rate, **model.policy.optimizer_kwargs)
+    model.learning_rate = rate
+    model.lr_schedule = FloatSchedule(rate)
+    config.update(learningRate=rate, regressedRaces=0)
+    emit('rollback', steps=model.num_timesteps, generation=best['generation'], learningRate=rate)
+
+
 def execute(args):
     session_started = perf_counter()
     checkpoint = args.output / "checkpoint.zip"
@@ -369,11 +424,11 @@ def execute(args):
     mode = saved.get("policyMode", "speed") if saved is not None else args.policy_mode
     track = saved.get("track", DEFAULT_TRACK) if saved is not None else args.track
     kart = saved.get("kart", DEFAULT_KART) if saved is not None else args.kart
-    settings = validated(saved.get('settings') if saved is not None else args.settings)
+    settings = saved_settings(saved.get('settings')) if saved is not None else args.settings
     if saved and 'environments' in args.explicit_settings and args.explicit_settings['environments'] != settings['environments']:
         raise ValueError('A different sampling topology requires a derived task.')
-    course = saved.get('course') if saved is not None else course_plan(args.course, args.focus_section)
-    if course and course != course_plan(course['phase'], course.get('focus')):
+    course = saved.get('course') if saved is not None else course_plan(args.course, args.focus_section, args.flying_start)
+    if course and course != course_plan(course['phase'], course.get('focus'), course.get('flying', False)):
         raise ValueError('The saved course plan is unavailable.')
     if course and course['phase'] == 'refinement' and saved is None:
         parent = json.loads(args.resume.with_name('evaluation.json').read_bytes())
@@ -415,7 +470,7 @@ def execute(args):
                     if key and int(key[1]) > model.num_timesteps:
                         record.unlink()
                 replace_json(args.output / "batch-committed.json", {"steps": model.num_timesteps})
-            config.update(track=track, kart=kart)
+            config.update(track=track, kart=kart, settings=settings)
             target = config['targetSteps']
             if args.total_training_steps is not None:
                 target = config['startSteps'] + args.total_training_steps
@@ -464,6 +519,12 @@ def execute(args):
                       trackHash=environment.track_hash, kartHash=environment.kart_hash)
         config.update(raceProtocol=environment.race_protocol, policyProtocol=environment.policy_protocol)
         config["device"] = args.device
+        config['rankedRecords'] = args.ranked_records or config.get('rankedRecords', False)
+        config['fastestOnly'] = args.fastest_only or config.get('fastestOnly', False)
+        training_seconds = args.training_seconds or config.get('trainingSeconds', 0)
+        if training_seconds:
+            config['trainingSeconds'] = training_seconds
+        timed = bool(training_seconds)
         if model.n_steps * vector_env.num_envs != rollout:
             raise ValueError("This policy uses an incompatible rollout size.")
         segment_progress = {}
@@ -490,13 +551,24 @@ def execute(args):
             with preserve_rng():
                 probe = KartSimEnvironment(mode=mode, track=track, kart=kart, settings=settings)
                 try:
-                    publish_segment(args.output, probe, model, config, publication)
+                    index = publish_segment(args.output, probe, model, config, publication)
                 finally:
                     probe.close()
             if automatic:
                 config['updateSeconds'] = config.get('updateSeconds', 0) + perf_counter() - evaluation_started
                 if settings['wallBudgetSeconds'] and config['updateSeconds'] >= settings['wallBudgetSeconds']:
                     config['stopReason'] = 'time-budget'
+            save_checkpoint(checkpoint, model, sampling, config)
+            return index
+
+        def checkpoint_fastest(rollback):
+            config['pendingSegmentPublication'] = attempt
+            save_checkpoint(checkpoint, model, sampling, config)
+            index = publish_pending_segment()
+            result = json.loads((latest_path(args.output) / 'evaluation.json').read_bytes())['standard']['candidate']
+            emit('periodic', steps=model.num_timesteps, outcome=result['outcome'], timeMs=result['timeMs'],
+                 crashes=result['crashes'])
+            protect_fastest(args.output, model, config, index['fastest'], result, rollback)
             save_checkpoint(checkpoint, model, sampling, config)
 
         if 'pendingSegmentPublication' in config:
@@ -515,11 +587,11 @@ def execute(args):
         if automatic and previous_stop == 'time-budget':
             emit('paused', steps=model.num_timesteps, completedRaces=completed_races, reason=previous_stop, **segment_progress)
             return
-        budget_started = perf_counter() if automatic else session_started
-        while automatic or fixed or (model.num_timesteps < step_limit and (not target_races or completed_races < race_limit)):
+        budget_started = perf_counter() if automatic or timed else session_started
+        while timed or automatic or fixed or (model.num_timesteps < step_limit and (not target_races or completed_races < race_limit)):
             if stop:
                 break
-            progress = Progress(records_dir, environment, attempt)
+            progress = Progress(None if config['rankedRecords'] else records_dir, environment, attempt)
             previous_steps = model.num_timesteps
             previous_updates = model._n_updates
             if target_races:
@@ -539,14 +611,15 @@ def execute(args):
             previous_races = completed_races
             completed_races += len(progress.episodes)
             config['completedRaces'] = completed_races
-            periodic = settings['evaluationInterval']
+            periodic = 0 if config['fastestOnly'] else settings['evaluationInterval']
             if periodic and (previous_steps - config['startSteps']) // periodic < (
                     model.num_timesteps - config['startSteps']) // periodic:
                 probe = KartSimEnvironment(mode=mode, track=track, kart=kart, settings=settings)
                 try:
                     result = evaluate(probe, model, 150, qualification=True, capture=True)
-                    save_json(records_dir / f"probe-{model.num_timesteps:012d}-{attempt}.json",
-                              race_record(probe, result, 'evaluation', model.num_timesteps))
+                    if not config['rankedRecords']:
+                        save_json(records_dir / f"probe-{model.num_timesteps:012d}-{attempt}.json",
+                                  race_record(probe, result, 'evaluation', model.num_timesteps))
                 finally:
                     probe.close()
                 best = config.get('bestPeriodic')
@@ -570,27 +643,33 @@ def execute(args):
                     stop = 'degradation'
             config['updateSeconds'] = spent + perf_counter() - budget_started
             elapsed = perf_counter() - session_started if target_races and not automatic else config['updateSeconds']
-            if settings['wallBudgetSeconds'] and elapsed >= settings['wallBudgetSeconds']:
+            budget_seconds = training_seconds or settings['wallBudgetSeconds']
+            if budget_seconds and elapsed >= budget_seconds:
                 stop = 'time-budget'
             if stop and (automatic or not target_races):
                 config['stopReason'] = stop
             pause = pause_marker.exists() or (args.pause_at is not None and model.num_timesteps >= args.pause_at)
+            if timed and stop == 'time-budget':
+                pause = False
             pause_reason = None
-            segment_done = automatic and (completed_races == race_limit if target_races else model.num_timesteps == step_limit)
+            segment_done = automatic and not timed and (completed_races == race_limit if target_races else model.num_timesteps == step_limit)
             if segment_done:
                 config.update(completedSegments=config['completedSegments'] + 1, segmentStartSteps=model.num_timesteps,
                               segmentStartRaces=completed_races, pendingSegmentPublication=attempt)
                 pause_reason = stop
                 pause = pause or pause_reason is not None
-            elif automatic or target_races and completed_races < race_limit:
+            elif automatic and not timed or target_races and completed_races < race_limit:
                 pause_reason = stop or ('step-budget' if target_races and model.num_timesteps >= step_limit else None)
                 pause = pause or pause_reason is not None
             elif target_races:
                 pause = False
                 pause_marker.unlink(missing_ok=True)
             race_save = fixed_races and previous_races // fixed_races < completed_races // fixed_races
-            step_save = not fixed_races and (model.num_timesteps - config['startSteps']) % interval == 0
-            sealed = (segment_done or pause) if automatic else target_races or stop or pause or race_save or step_save
+            step_save = not timed and not fixed_races and (model.num_timesteps - config['startSteps']) % interval == 0
+            race_eval = config['fastestOnly'] and (model.num_timesteps - config['startSteps']) // (rollout * 20) > (
+                previous_steps - config['startSteps']) // (rollout * 20)
+            last_race = target_races and not automatic and completed_races >= race_limit
+            sealed = ((segment_done or pause) if automatic else target_races or stop or pause or race_save or step_save) or race_eval
             if sealed:
                 save_checkpoint(checkpoint, model, sampling, config)
             if automatic:
@@ -602,18 +681,29 @@ def execute(args):
             update_finished = perf_counter()
             workers_memory = [working_set(os.getpid()), working_set(worker_pid)]
             emit("update", steps=model.num_timesteps, learningRate=config["learningRate"],
+                 updatedAt=time_ns() // 1_000_000, elapsedSeconds=config['updateSeconds'],
+                 totalPhysicalSteps=totals['physicalSteps'],
                  approximateKl=float(model.logger.name_to_value["train/approx_kl"]),
                  stepsPerSecond=samples / max(update_finished - update_started, 0.001),
                  samples=samples, optimizerEpochs=model._n_updates - previous_updates,
                  **{key: value for key, value in measured.items() if key != "decisions"},
                  residentBytes=sum(value for value in workers_memory if value is not None) if all(
                      value is not None for value in workers_memory) else None,
-                 sessionSeconds=update_finished - session_started, sealed=bool(sealed), completedRaces=completed_races,
+                 sessionSeconds=update_finished - session_started, trainingElapsedSeconds=elapsed,
+                 sealed=bool(sealed), completedRaces=completed_races,
                  **({"courseDecisions": config["courseDecisions"]} if course else {}),
                  **segment_progress)
             update_started = update_finished
+            if config['fastestOnly'] and (race_eval or pause or segment_done) and not (timed and stop or last_race):
+                if segment_done:
+                    config.pop('pendingSegmentPublication')
+                checkpoint_fastest(not pause and not stop)
+                pause = pause or pause_marker.exists()
+                if timed and spent + perf_counter() - budget_started >= training_seconds:
+                    config['stopReason'] = stop = 'time-budget'
             if segment_done:
-                publish_pending_segment()
+                if not config['fastestOnly']:
+                    publish_pending_segment()
                 if config.get('stopReason') == 'time-budget':
                     pause_reason = 'time-budget'
                     pause = True
@@ -638,6 +728,7 @@ def execute(args):
         config['pendingSegmentPublication'] = attempt
         save_checkpoint(checkpoint, model, sampling, config)
         publish_pending_segment()
+        pause_marker.unlink(missing_ok=True)
         reason = 'target' if target_races and completed_races >= target_races else stop or 'target'
         emit("complete", steps=model.num_timesteps, reason=reason, completedRaces=completed_races)
     finally:
@@ -648,6 +739,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steps", type=int, default=4096)
     parser.add_argument("--seed", type=int, default=17)
+    parser.add_argument("--ranked-records", action="store_true")
+    parser.add_argument("--fastest-only", action="store_true")
+    parser.add_argument("--training-seconds", type=int, default=0)
     parser.add_argument("--learning-rate", type=float)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--qualification", action="store_true")
@@ -670,6 +764,7 @@ def main():
     parser.add_argument('--derive-from', type=json.loads)
     parser.add_argument('--course', choices=PHASES)
     parser.add_argument('--focus-section', type=int)
+    parser.add_argument('--flying-start', action='store_true')
     start_mode = parser.add_mutually_exclusive_group()
     start_mode.add_argument("--resume", type=Path)
     start_mode.add_argument("--continue-session", action="store_true")
@@ -680,8 +775,12 @@ def main():
         parser.error('A derivation requires a selected source policy.')
     if args.course == "refinement" and not args.derive_from:
         parser.error('Refinement requires derivation from a verified foundation.')
-    if args.focus_section is not None and (args.course != "refinement" or args.focus_section < 0):
-        parser.error('A focus section is used only for refinement.')
+    if (args.focus_section is not None and (args.course not in ('refinement', 'drill') or args.focus_section < 0)
+            or args.course == 'drill' and args.focus_section is None or args.flying_start and args.course != 'drill'):
+        parser.error('A drill requires a valid focus section and can use a flying start.')
+    if not 0 <= args.training_seconds <= 86400 or args.training_seconds and (
+            not args.fastest_only or args.continue_session or args.target_races or args.checkpoint_races or args.checkpoint_interval):
+        parser.error('Invalid time budget.')
     race_options = (args.target_races, args.checkpoint_races, args.total_training_races or 0)
     if not 0 <= args.checkpoint_interval <= 1_000_000 or not all(0 <= value <= 100_000 for value in race_options) or (
             sum(bool(value) for value in (args.target_races, args.checkpoint_races, args.checkpoint_interval)) > 1
@@ -690,7 +789,10 @@ def main():
         parser.error('Invalid training race budget or checkpoint interval.')
     args.explicit_settings = args.settings
     try:
-        args.settings = validated(args.settings)
+        base = LEGACY_DEFAULTS if args.continue_session else None
+        if args.resume:
+            base = driving_settings(saved_settings(parent_manifest(args.resume).get('settings')))
+        args.settings = validated(args.settings, base=base)
     except ValueError as error:
         parser.error(str(error))
     if args.settings['environments'] > 1 and (args.target_races or args.checkpoint_races or args.settings['demoEpochs']):

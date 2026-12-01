@@ -1,6 +1,4 @@
 import { get, post, request } from './shared.mjs';
-import { selectionTitle } from './race-selection.mjs';
-import { schema } from '../web-sim/training-settings.mjs';
 
 function showChecks(report) {
   get('environment-status').textContent = report.machine + ' · ' + report.cpus + ' 逻辑核';
@@ -69,27 +67,6 @@ export function initializeTools() {
   });
   liveWindow.addEventListener('change', detectLiveClient);
 
-  async function refreshTuning() {
-    try {
-      const data = await (await request('/api/tuning')).json();
-      get('tuning-status').textContent = data.provider ? '上次选择的提供方 · ' + data.provider : '暂无已选择的提供方。';
-      get('tuning-providers').replaceChildren(...data.providers.map(item => {
-        const row = document.createElement('li');
-        row.textContent = item.id + ' · ' + item.model;
-        return row;
-      }));
-      const p = data.proposal;
-      get('proposal').textContent = p ? [
-        selectionTitle(p), schema[p.parameter]?.label ?? '学习率', p.hypothesis, p.evidence,
-      ].filter(Boolean).join('\n') : '';
-      get('tuning-log').textContent = [...(data.pairs ?? []), ...(data.events ?? [])]
-        .map(item => JSON.stringify(item)).join('\n');
-    } catch (error) {
-      get('tuning-status').textContent = error.message;
-    }
-  }
-  void refreshTuning();
-
   get('doctor').addEventListener('click', async () => {
     get('doctor').disabled = true;
     get('environment-status').textContent = '正在运行本机环境自检。';
@@ -144,9 +121,4 @@ export function initializeTools() {
     });
   }
 
-  async function poll() {
-    await refreshTuning();
-    setTimeout(poll, 2500);
-  }
-  void poll();
 }

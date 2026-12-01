@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { validRunName } from './jobs.mjs';
+import { taskMonitor, taskPace } from './task-monitor.mjs';
 
 const liveMs = 15_000;
 const resultFiles = ['policy.zip', 'policy.onnx', 'policy.json', 'evaluation.json', 'checkpoint.zip'];
@@ -87,6 +88,14 @@ export function trainingFleet(root, { token, bind = '127.0.0.1', port = 8794, ca
         Number.isFinite(payload.sessionSeconds) && payload.sessionSeconds >= 0) {
       job.stepsPerSecond = payload.stepsPerSecond;
       job.sessionSeconds = payload.sessionSeconds;
+      if (payload.progress > job.progress || !job.measurement) {
+        const values = payload.measurement;
+        if (values && [values.samples, values.physicalSteps, values.totalPhysicalSteps].every(n => Number.isSafeInteger(n) && n >= 0)
+          && values.samples > 0 && Number.isFinite(values.elapsedSeconds) && values.elapsedSeconds >= 0) {
+          job.measurement = { samples: values.samples, physicalSteps: values.physicalSteps, totalPhysicalSteps: values.totalPhysicalSteps,
+            elapsedSeconds: values.elapsedSeconds, updatedAt: time };
+        }
+      }
     }
     job.progress = Math.max(payload.progress, job.progress);
     job.status = payload.status;
@@ -189,9 +198,12 @@ export function trainingFleet(root, { token, bind = '127.0.0.1', port = 8794, ca
       ...record, online: Date.now() - record.lastSeen < liveMs,
       busy: state.jobs.some(job => job.workerId === record.id && active(job)),
     })),
-    list: () => state.jobs.map(({ leaseKey, ...job }) => ({
-      ...job, remote: true, changes: [], updates: [],
-    })),
+    list: () => state.jobs.map(({ leaseKey, measurement, ...job }) => {
+      const updates = Number.isFinite(job.stepsPerSecond) ? [{ ...measurement, steps: job.progress,
+        stepsPerSecond: job.stepsPerSecond, sessionSeconds: job.sessionSeconds }] : [];
+      return { ...job, remote: true, changes: [], updates: [],
+        monitor: { ...taskMonitor(runDir(job.name)), ...taskPace(job, updates, null), finishAware: false } };
+    }),
     enqueue(id, values) {
       const machine = worker(id);
       if (!configured || !machine || Date.now() - machine.lastSeen >= liveMs) {
@@ -212,7 +224,7 @@ export function trainingFleet(root, { token, bind = '127.0.0.1', port = 8794, ca
       }
       const name = new Date().toISOString().replace(/[-:.TZ]/g, '') + '-remote-' + randomUUID().slice(0, 8);
       state.jobs.push({
-        name, workerId: id, steps, seed, learningRate, resume, cores, qualification, policyMode,
+        name, createdAt: new Date().toISOString(), workerId: id, steps, seed, learningRate, resume, cores, qualification, policyMode,
         status: 'queued', progress: 0, episodes: [], recoverable: false, leaseKey: randomUUID(),
       });
       save();

@@ -84,24 +84,26 @@ try {
   await page.waitForFunction(() => document.querySelector('#host-resources').textContent.includes('可用内存'));
   await page.waitForFunction(() => document.querySelector('#track-photo-catalog').naturalWidth > 0);
   assert.equal(await page.locator('#edit-record').count(), 0);
-  assert.equal(await page.locator('.catalog').isVisible(), false);
+  assert.equal(await page.locator('.training-panel .catalog').isVisible(), false);
   await visit('settings');
   await page.locator('#theme-mode').selectOption('light');
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
   await page.locator('#theme-mode').selectOption('dark');
-  await visit('data');
+  await visit('training-history');
+  await page.locator('#history-filters > summary').click();
   await page.locator('#data-track').selectOption('village_R01');
   await page.locator('#data-kart').selectOption('373');
-  await page.getByRole('button', { name: '查看任务 ' + task }).click();
+  const taskSummary = page.locator('#history-list details[data-history-id="' + task + '"]');
+  await taskSummary.locator('summary').first().click();
+  await taskSummary.getByRole('button', { name: '查看任务详情' }).click();
   await page.waitForFunction(() => ['training-current', 'training-history'].includes(document.documentElement.dataset.page));
   assert.equal(await page.locator('#task-list').inputValue(), task);
   assert.equal(await page.locator('#step-rate').textContent(), '128.0 步/秒');
   assert.equal(await page.locator('#session-time').textContent(), '2.0 秒');
   assert.match(await page.locator('#job-parameters').textContent(), /种子 17/);
   assert.match(await page.locator('#change-log').textContent(), /学习率 0\.0002 · 累计第 256 步生效/);
-  await visit('training-llm');
-  await page.getByText('该功能尚未开发完毕', { exact: true }).waitFor();
-  await page.getByText(/fixture-model/).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByRole('link', { name: 'LLM 调参' }).count(), 0);
   assert.equal((await page.request.post(origin + '/api/tuning/provider-check', { data: {} })).status(), 409);
   await visit('live');
   const browserTrace = await page.evaluate(async actions => {
@@ -169,19 +171,28 @@ try {
   }
   assert.equal(windowRequests, 0, 'The web replay and environment page must not probe Windows game windows.');
   const catalog = await page.request.get(origin + '/api/catalog').then(response => response.json());
-  const unavailable = catalog.tracks.find(track => track.reason);
+  const listedTracks = await page.request.get(origin + '/api/resources?type=tracks').then(response => response.json());
+  const unavailable = catalog.tracks.find(track => track.reason && listedTracks.some(row => row.id === track.id));
   assert.ok(catalog.tracks.length > 500 && catalog.vehicles.length > 100);
   await visit('training-manual');
   const picker = page.locator('#course-picker');
-  if (await picker.getAttribute('open') === null) await picker.locator('summary').click();
-  await page.locator('#course-filter').selectOption('unavailable');
-  await page.locator('#course-search').fill(unavailable.id);
-  await page.locator('#course-options').getByText(unavailable.reason, { exact: false }).first().waitFor();
-  await page.locator('#course-filter').selectOption('ready');
+  const gallery = page.locator('#selection-gallery');
+  const mapSearch = gallery.getByRole('searchbox', { name: '按名称或编号查找地图' });
+  const chosen = id => gallery.locator(`[data-resource-id="${id}"] button`);
+  const chooseTrack = async id => {
+    await picker.click();
+    await mapSearch.fill(id);
+    await chosen(id).click();
+  };
+  await picker.click();
+  await gallery.getByLabel('按可用状态筛选').selectOption('unavailable');
+  await mapSearch.fill(unavailable.id);
+  await gallery.getByText(unavailable.reason, { exact: false }).first().waitFor();
+  await gallery.getByLabel('按可用状态筛选').selectOption('ready');
   const extended = catalog.tracks.find(track => track.id === 'abyss_I02');
   assert.equal(extended.extended, true);
-  await page.locator('#course-search').fill(extended.id);
-  await picker.locator('button[data-track="abyss_I02"]').click();
+  await mapSearch.fill(extended.id);
+  await chosen(extended.id).click();
   await visit('live');
   const runtimeRace = await createRace(await loadNodeRoad(extended.id));
   const runtimeActions = [];
@@ -212,19 +223,20 @@ try {
   assert.equal(browserRuntime, expectedRuntime);
   console.log('扩展赛道移动道路、障碍和事件运行时通过三圈逐拍网页对照。');
   await visit('training-manual');
-  await page.locator('#course-search').fill('village_F01');
-  await picker.locator('button[data-track="village_F01"]').click();
+  await chooseTrack('village_F01');
   assert.match(await page.locator('#catalog-course-spec').textContent(), /独立计时练习/);
-  await page.locator('#course-search').fill('china_R11');
-  await picker.locator('button[data-track="china_R11"]').click();
-  await page.locator('#kart-picker summary').click();
-  await page.locator('#kart-search').fill('1466');
-  await page.locator('#kart-select').selectOption('1466');
+  await chooseTrack('china_R11');
+  await page.locator('#kart-picker').click();
+  await gallery.getByRole('searchbox', { name: '按名称或编号查找车型' }).fill('1466');
+  await chosen('1466').click();
   assert.match(await page.locator('#catalog-course-spec').textContent(), /1 圈/);
   assert.match(await page.locator('#catalog-current-kart').textContent(), /游侠 V1/);
   if (savedPolicy) {
-    const sources = await page.locator('#training [name=resume] option').evaluateAll(options => options.map(option => option.value));
-    assert.ok(!sources.includes(savedPolicy.name));
+    await page.locator('#model-picker').click();
+    await chosen(savedPolicy.name).click();
+    assert.match(await page.locator('#training-source-help').textContent(), /此图车首次训练/);
+    await page.locator('#model-picker').click();
+    await chosen('').click();
   }
   const cross = await page.request.post(origin + '/api/training', {
     data: { steps: 256, seed: 17, learningRate: 0.0003, track: 'china_R11', kart: 1466,
@@ -233,7 +245,7 @@ try {
   assert.equal(cross.status(), 400);
   if (savedPolicy) assert.match((await cross.json()).error, /来源模型必须/);
   await page.reload();
-  await page.waitForFunction(() => document.querySelector('#kart-select').value === '1466');
+  await page.waitForFunction(() => document.querySelector('#catalog-current-kart').textContent.includes('1466'));
   assert.match(await page.locator('#catalog-current-kart').textContent(), /游侠 V1/);
   assert.deepEqual(errors, []);
   console.log('多赛道检索、禁用原因、DataPack3 选图、车型切换、跨组合模型拒绝及重载恢复通过。');

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { defaultSelection, sameSelection } from './race-catalog.mjs';
-import { defaults, schema, validateSettings } from './training-settings.mjs';
+import { archivedSettings, defaults, schema, validateSettings } from './training-settings.mjs';
 
 const openPhases = new Set(['running', 'pausing', 'evaluating']);
 const goChatEndpoint = 'https://opencode.ai/inference/go/openai/v1/chat/completions';
@@ -206,7 +206,7 @@ export function createTuner(directory, jobs, { fetcher = fetch, timeoutMs = 25_0
     const startingModel = runs.find(run => run.name === champion?.name) ?? runs.find(run => run.hasPolicy);
     const parent = startingModel?.name ?? '';
     const rate = startingModel?.config.learningRate ?? 0.0003;
-    const settings = validateSettings({ ...defaults, ...startingModel?.config.settings, demoEpochs: 0,
+    const settings = validateSettings({ ...(startingModel ? archivedSettings(startingModel.config.settings) : defaults), demoEpochs: 0,
       evaluationInterval: 0, earlyPatience: 0, wallBudgetSeconds: 0, groupStepBudget: Math.max(steps, defaults.groupStepBudget) });
     if (steps % settings.nSteps) throw new TypeError('实验步数须与来源模型采样步数对齐。');
     const controlValue = parameter === 'learningRate' ? rate : settings[parameter];

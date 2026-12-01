@@ -8,8 +8,9 @@ from uuid import uuid4
 
 from stable_baselines3 import PPO
 
-from environment import KartSimEnvironment
+from environment import KartSimEnvironment, QUALIFICATION_CRUISES
 from scenarios import CRUISE, DEBUG, QUALIFICATION, STANDARD
+from settings import saved_settings
 from train import configure_cpu, evaluate, race_record, save_json
 
 
@@ -26,7 +27,7 @@ def main():
         raise ValueError("The published policy format is unavailable.")
     full = manifest["format"] != "ppkdc-speed-v1"
     environment = KartSimEnvironment(mode="full" if full else "speed", track=manifest["track"],
-                                    kart=manifest["kart"], settings=manifest.get("settings"))
+                                    kart=manifest["kart"], settings=saved_settings(manifest.get("settings")))
     try:
         environment.read_identity()
         for key, value in environment.race_protocol["definition"].items():
@@ -36,7 +37,15 @@ def main():
         if expected and expected["id"] != environment.race_protocol["id"]:
             raise ValueError("Policy race protocol differs from the local driving protocol.")
         model = PPO.load(args.policy, device="cpu")
-        result = evaluate(environment, model, CRUISE, qualification=True, capture=True, scenario=args.scenario)
+        qualification = True
+        report_path = args.policy.with_name('evaluation.json')
+        if args.scenario == STANDARD and report_path.is_file():
+            config = json.loads(report_path.read_bytes()).get('config', {})
+            if config.get('fastestOnly') or config.get('rankedRecords') and not (
+                    config.get('course') or config.get('evaluationPlan') or
+                    tuple(config.get('evaluationCruises', [])) == QUALIFICATION_CRUISES):
+                qualification = False
+        result = evaluate(environment, model, CRUISE, qualification=qualification, capture=True, scenario=args.scenario)
         record = race_record(environment, result, "diagnostic", model.num_timesteps)
         record["raceProtocol"] = environment.race_protocol
         record["diagnostic"] = {"generation": args.generation, "modelSha256": sha256(args.policy.read_bytes()).hexdigest()}

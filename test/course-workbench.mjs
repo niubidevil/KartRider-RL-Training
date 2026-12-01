@@ -41,8 +41,9 @@ try {
   await option.waitFor({ state: 'attached' });
   assert.match(await option.textContent(), /基础完赛/);
   await page.goto(origin + '/web/#training-history');
-  await page.locator('#task-list').selectOption(source);
-  await page.locator('#job-analysis').click();
+  const row = page.locator('#history-list tr[data-job="' + source + '"]');
+  await row.locator('summary').click();
+  await row.getByRole('button', { name: '成绩分析' }).click();
   assert.match(await page.locator('#analysis-metrics').textContent(), /基础完赛.*最近封存.*已通过/);
   const dispatched = page.waitForResponse(response => response.url().endsWith('/' + source + '/derive'));
   await page.getByRole('button', { name: '派生圈速精修' }).click();

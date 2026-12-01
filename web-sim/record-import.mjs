@@ -42,5 +42,30 @@ export async function prepareRaceImport(input) {
     return { ...input, outcome: 'unverified', importInfo: { source: 'unknown', timing: 'fixed-ticks-v1' } };
   }
   if (input.importInfo?.source === 'kartsim-train-reference') throw new TypeError('参考按键散列不符。');
-  return input;
+  return { ...input, verified: undefined };
+}
+
+export async function verifyRaceImport(input) {
+  const prepared = await prepareRaceImport(input);
+  if (prepared.outcome !== 'finished' || prepared.configuration.practice ||
+      (prepared.scenario && prepared.scenario !== 'standard-v1')) return prepared;
+  const selection = requireSelection(prepared.configuration);
+  checkRaceConfiguration(prepared, selection);
+  const physics = recordingProtocol(prepared).definition?.physics;
+  const [{ createRace }, { loadNodeRoad }, { replayKeys }] = await Promise.all([
+    import('./kartsim.mjs'), import('./load-node.mjs'), import('./recording.mjs'),
+  ]);
+  const vehicleData = await loadVehicleProfile(selection.kart, { physics, expectedHash: selection.kartHash });
+  const race = await createRace(await loadNodeRoad(selection.track), selection.kart,
+    { ...prepared.configuration, physics, vehicleData });
+  try {
+    const state = replayKeys(race, prepared);
+    if (!state.finished || state.timeMs !== prepared.durationMs || state.lap - 1 !== selection.laps) {
+      return { ...prepared, outcome: 'unverified', verified: undefined };
+    }
+    return { ...prepared, configuration: { ...prepared.configuration, ...selection }, verified: true,
+      completedLaps: state.lap - 1, crashes: state.crashes };
+  } finally {
+    race.dispose();
+  }
 }

@@ -169,6 +169,22 @@ export class Race {
       this.track.routeStates.set(this.kart, { ...state, lap: 1, section: this.practice.section,
         completedDistance: this.practice.completedDistance, localDistance: 0, distance: this.practice.completedDistance });
       this.resetToActiveSection();
+      if (this.practice.flying) {
+        const { seed } = this.practice;
+        const speed = (120 + seed % 101) / 3.6;
+        const { forward } = this.track.prepareCurrentSectionReset(this.kart);
+        Object.assign(this.kart.body.linearVelocity, { x: forward.x * speed, y: 0, z: forward.z * speed });
+        const { runtime, tuning, state } = this.kart;
+        runtime.committedGauge = Math.fround(((seed >>> 8) % 96) / 100 * tuning.driftMaxGauge);
+        let boosters = (seed >>> 16) % 3;
+        for (let slot = 0; slot < runtime.speedSlots.length && boosters > 0; ++slot) {
+          if (runtime.speedSlots[slot] !== -1 || runtime.speedSlotDisabled?.[slot]) continue;
+          runtime.speedSlots[slot] = 6;
+          boosters--;
+        }
+        state.boostGauge = this.kart.mainGaugeRatio();
+        state.nitro = runtime.speedSlots.filter(slot => slot === 6).length;
+      }
       this.telemetry.shortcutClears = 0;
     }
     this.coordinator.run(this.now, this.input.snapshot());

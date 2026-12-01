@@ -77,6 +77,8 @@ async function start(job) {
         current.progress = event.steps - (current.startSteps ?? 0);
         current.stepsPerSecond = event.stepsPerSecond;
         current.sessionSeconds = event.sessionSeconds;
+        const { samples, physicalSteps, totalPhysicalSteps, elapsedSeconds } = event;
+        current.measurement = { samples, physicalSteps, totalPhysicalSteps, elapsedSeconds };
       }
       if (event.event === 'episode') current.episode = event;
       if (event.event === 'evaluating') current.phase = 'evaluating';
@@ -116,6 +118,7 @@ while (true) {
       await request('/progress', {
         ...lease(task), progress: task.progress, status: task.phase, episode: task.episode,
         stepsPerSecond: task.stepsPerSecond, sessionSeconds: task.sessionSeconds,
+        measurement: task.measurement,
         ...(task.phase === 'failed' ? { error: task.message } : {}),
       });
       if (task.phase === 'failed') task = undefined;

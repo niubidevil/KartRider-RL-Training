@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
@@ -57,25 +56,6 @@ function workerStopped(job) {
   try { process.kill(job.pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; }
 }
 
-async function continueCompleted(name) {
-  const playwright = process.env.PPKDC_PLAYWRIGHT_ROOT;
-  if (!playwright) return api('/api/training/' + name + '/resume', { appendRaces: 1 }, 202);
-  const { chromium } = createRequire(import.meta.url)(playwright);
-  const browser = await chromium.launch({ executablePath: process.env.PPKDC_BROWSER ??
-    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe' });
-  try {
-    const page = await browser.newPage();
-    await page.goto(origin + '/web/#training-history');
-    await page.locator('#task-list').selectOption(name);
-    await page.waitForFunction(() => document.querySelector('#append-races').value === '1' &&
-      !document.querySelector('#continue').disabled);
-    const ready = page.waitForResponse(origin + '/api/training/' + name + '/resume');
-    await page.getByRole('button', { name: '继续原任务' }).click();
-    const response = await ready;
-    assert.equal(response.status(), 202, await response.text());
-  } finally { await browser.close(); }
-}
-
 try {
   await Promise.race([once(server.stdout, 'data'), once(server, 'exit').then(() => assert.fail('Server did not start.'))]);
   const { name } = await api('/api/training', { ...params, targetRaces: 10, settings: { ...settings, batchSize: 128,
@@ -90,13 +70,10 @@ try {
   assert.equal(result.completedRaces, 10);
   assert.equal(result.sealedRaces, 10);
   const list = await api('/api/records?run=' + name);
-  assert.equal(list.rows.filter(row => row.stage === 'training').length, result.completedRaces);
-  assert.equal(list.total, 10);
-  assert.equal(Math.max(...list.rows.map(row => row.steps)), result.sealedSteps);
+  assert.equal(list.total, 0);
   const failed = result.episodes.filter(row => row.outcome !== 'finished');
   assert.ok(failed.length > 0 && failed.every(row => Number.isFinite(row.distance)));
   assert.equal(result.replays.farthest.distance, Math.max(...failed.map(row => row.distance)));
-  assert.ok(list.rows.some(row => row.id === result.replays.farthest.id));
   assert.match(result.replays.latest.id, /train-/);
   const manualUpdates = await updatesFrom(name);
   assert.equal(manualUpdates.length, 1);
@@ -106,15 +83,15 @@ try {
   console.log('Exact target 10 used', result.progress, 'real samples in its short PPO batch.');
   const manual = await transfer(name);
   assert.equal(manual.completedRaces, 10);
-  await continueCompleted(name);
+  await api('/api/training/' + name + '/resume', { appendRaces: 1 }, 202);
   const direct = await waitFor(name, job => job.status === 'complete' && job.completedRaces === 11 && workerStopped(job));
   assert.equal(direct.sealedRaces, 11);
-  assert.equal((await api('/api/records?run=' + name)).total, 11);
+  assert.equal((await api('/api/records?run=' + name)).total, 0);
   await api('/api/training/' + manual.name + '/resume', { appendRaces: 1 }, 202);
   const extended = await waitFor(manual.name, job => job.status === 'complete');
   assert.equal(extended.targetRaces, 11);
   assert.equal(extended.completedRaces, 11);
-  assert.equal((await api('/api/records?run=' + manual.name)).total, 1);
+  assert.ok((await api('/api/records?run=' + manual.name)).rows.every(row => row.stage === 'evaluation' && row.outcome === 'finished'));
   console.log('Both direct and portable continuation stopped at 11 races.');
 
   await waitFor(manual.name, workerStopped);
@@ -169,7 +146,7 @@ try {
   }
   assert.equal(boundaries[0].samples, manualUpdates[0].samples);
   const automaticRecords = await api('/api/records?run=' + automatic);
-  assert.equal(automaticRecords.total, autoPaused.completedRaces);
+  assert.equal(automaticRecords.total, 0);
   await api('/api/training/' + automatic + '/resume', { appendRaces: 1 }, 400);
   await api('/api/training/' + automatic + '/resume', { learningRate: 0.001 }, 400);
   const autoImported = await transfer(automatic);
@@ -202,7 +179,7 @@ try {
     assert.equal(update.steps, update.completedSegments * 64);
     assert.equal(update.sealed, true);
   }
-  assert.ok((await api('/api/records?run=' + group)).rows.some(row => row.stage === 'evaluation'));
+  assert.ok((await api('/api/records?run=' + group)).rows.every(row => row.stage === 'evaluation' && row.outcome === 'finished'));
   const onePass = (await api('/api/training', { ...params, steps: 64, seeds: [17, 29] }, 202)).name;
   const onePassFirst = await waitFor(onePass, job => job.status === 'complete');
   const onePassSecond = await waitFor(onePass + '-s2', job => job.status === 'complete');

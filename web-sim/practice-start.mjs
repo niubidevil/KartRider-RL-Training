@@ -15,7 +15,8 @@ function routesFrom(road, start, stopAt) {
 }
 
 export function practiceStart(road, request) {
-  if (!['mid', 'focus'].includes(request?.kind) || !Number.isSafeInteger(request.seed) || request.seed < 0 ||
+  if (!['mid', 'focus', 'drill'].includes(request?.kind) || !Number.isSafeInteger(request.seed) || request.seed < 0 ||
+      (request.flying !== undefined && (request.flying !== true || request.kind !== 'drill')) ||
       (request.section !== undefined && !Number.isInteger(request.section))) throw new RangeError('练习起点参数无效。');
   const route = routesFrom(road, road.firstSection);
   const candidates = [...route.keys()].filter(index => {
@@ -25,7 +26,8 @@ export function practiceStart(road, request) {
   }).sort((a, b) => a - b);
   const section = request.section ?? candidates[request.seed % candidates.length];
   if (!candidates.includes(section)) throw new RangeError('该赛段没有可用的练习起点。');
-  return { kind: request.kind, section, seed: request.seed, completedDistance: route.get(section) };
+  return { kind: request.kind, section, seed: request.seed, completedDistance: route.get(section),
+    ...(request.flying ? { flying: true } : {}) };
 }
 
 export function courseShortcuts(road) {

@@ -9,6 +9,7 @@ from time import perf_counter
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "training"))
 from publication import latest_path
+from settings import saved_settings
 
 VARIANTS = {
     "baseline": {},
@@ -27,7 +28,7 @@ def main(directory):
     for seed in SEEDS:
         for name, variant in VARIANTS.items():
             run = directory / f"{name}-{seed}"
-            settings = {"nSteps": 64, "batchSize": 32, "nEpochs": 1, **variant}
+            settings = saved_settings({"nSteps": 64, "batchSize": 32, "nEpochs": 1, **variant})
             start = perf_counter()
             command = [sys.executable, str(ROOT / "training/train.py"), "--output", str(run), "--course", "formal",
                        "--steps", str(STEPS), "--seed", str(seed), "--settings", json.dumps(settings)]

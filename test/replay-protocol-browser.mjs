@@ -39,10 +39,7 @@ try {
   assert.deepEqual((await exported.json()).ids, [id]);
   const unknown = await upload({ ...source, edges: source.edges.slice(0, 5) });
   assert.equal(unknown.status, 201);
-  const unknownRecord = await readRecord((await unknown.json()).ids[0]);
-  assert.equal(unknownRecord.importInfo.source, 'unknown');
-  assert.equal(unknownRecord.outcome, 'unverified');
-  assert.deepEqual(unknownRecord.edges, source.edges.slice(0, 5));
+  assert.deepEqual(await unknown.json(), { ids: [], discarded: 1 });
   assert.equal((await upload({ ...source, format: 'unknown-v77' })).status, 400);
   assert.equal((await upload({ ...source, edges: [[0, 99, 1]] })).status, 400);
   assert.equal((await upload({ ...source, configuration: { ...source.configuration, trackHash: '0'.repeat(64) } })).status, 400);

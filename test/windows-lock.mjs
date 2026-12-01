@@ -71,7 +71,9 @@ async function openConsole() {
 async function reopenAndPause(minimumProgress) {
   const page = await openConsole();
   await page.getByRole('link', { name: /^当前任务/ }).click();
-  await page.locator(`[data-card-action="${name}:details"]`).click();
+  const card = page.locator('#current-job-cards [data-job="' + name + '"]');
+  await card.locator('details.task-details > summary').click();
+  await card.getByRole('button', { name: '查看任务档案' }).click();
   await page.waitForFunction(name => document.querySelector('#task-list').value === name, name);
   const displayed = await page.locator('#job-status').textContent();
   assert.ok(Number(displayed.match(/(\d+) \/ \d+ 步/)?.[1]) >= minimumProgress, displayed);

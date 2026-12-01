@@ -145,7 +145,7 @@ async function play(track, kart, identity, source, callbacks) {
   try {
     if (source.model) {
       const { loadPolicy } = await import('../web-sim/browser-policy.mjs');
-      policy = await loadPolicy('/api/runs/' + encodeURIComponent(source.model), track.id, kart.id, identity);
+      policy = await loadPolicy('/api/runs/' + encodeURIComponent(source.model), track.id, kart.id, identity, source.generation);
     }
     const settings = policy?.metadata.settings ?? {
       ...source.record?.configuration, startBoost: source.record?.configuration.startBoost === true,

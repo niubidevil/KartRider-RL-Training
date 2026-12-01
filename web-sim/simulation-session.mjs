@@ -65,6 +65,7 @@ export async function simulationFactory(trackId, kartId, options = {}) {
         const full = message.full === true;
         const observation = full ? race.fullObservation(options.extendedObservation) : race.observation(cruise);
         return { state: race.state(), observation, telemetry: { ...race.telemetry },
+          ...(message.capture ? { resources: { endNitro: race.kart.state.nitro, endGauge: race.kart.mainGaugeRatio() } } : {}),
           lapTarget: race.lapTarget, raceMode, trackHash, kartHash, edges,
           ...(operation === 'reset' ? { raceProtocol: raceIdentity, policyProtocol: policies[Number(full)] } : {}),
         };

@@ -197,7 +197,7 @@ export function initializeGameLive() {
       const { ids } = await post('/api/records', record);
       if (completed !== record) return;
       if (!ids.length) {
-        feedback.textContent = '按单局保留设置，本局未入库。';
+        feedback.textContent = '本局未入库。游戏记录保留通过验证的同赛制前十。';
         return;
       }
       dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: '', id: ids[0] } }));
@@ -234,5 +234,7 @@ export function initializeGameLive() {
     else prepareGame();
   });
   addEventListener('ppkdc-live-record', event => void start(event.detail.configuration, { record: event.detail }));
-  addEventListener('ppkdc-live-model', event => void start(event.detail, { model: event.detail.name }));
+  addEventListener('ppkdc-live-model', event => void start(event.detail, {
+    model: event.detail.name, generation: event.detail.generation,
+  }));
 }

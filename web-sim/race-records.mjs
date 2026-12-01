@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { access, lstat, mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { access, constants, copyFile, lstat, mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
 import { keyRecording, validateRecording } from './recording-format.mjs';
 import { recordingProtocol } from './protocol.mjs';
 import { committedBatchStep, committedRecord, publishedFile, publishedRecords, recordFile } from './publication.mjs';
+import { standardScenario } from './race-scenarios.mjs';
 
 const runName = '[a-z0-9][a-z0-9_-]{0,100}';
 const evaluationName = /^eval-(?:\d{12}-)?\d{3}(?:-[a-f0-9]{8})?$/;
@@ -39,6 +40,24 @@ async function writeJson(path, value, original) {
 }
 
 const defaultRetention = { maxRecords: null, finishedOnly: false };
+const topTen = { maxRecords: 10, finishedOnly: true, ranked: true };
+
+function raceGroup(record) {
+  const c = record.configuration;
+  return JSON.stringify(record.raceProtocol?.id ?? [c.gameRevision, c.track, c.trackHash, c.kart, c.kartHash,
+    c.raceMode, c.laps, c.engineGrade, c.startBoost, c.nitroInventory]);
+}
+
+function isRankable(entry, record) {
+  if (record.outcome !== 'finished' || record.durationMs <= 0 || record.configuration.practice ||
+      (record.scenario && record.scenario !== standardScenario.id) ||
+      (record.completedLaps != null && record.configuration.laps != null &&
+        record.completedLaps !== record.configuration.laps)) return false;
+  if (!entry.run) return record.verified === true || record.importInfo?.source === 'kartsim-train-reference';
+  if (record.stage === 'diagnostic') return record.scenario === standardScenario.id && Boolean(record.diagnostic);
+  return record.stage === 'evaluation' && (legacy.test(entry.id) ||
+    evaluationName.test(entry.id.split('~').at(-1)));
+}
 function validRetention(input) {
   const { maxRecords, finishedOnly } = input ?? {};
   if ((maxRecords !== null && (!Number.isSafeInteger(maxRecords) || maxRecords < 1)) ||
@@ -70,7 +89,8 @@ export function normalizeRaceRecord(input, stage = 'import') {
     ...(typeof c.startBoost === 'boolean' ? { startBoost: c.startBoost } : {}),
     ...(typeof c.nitroInventory === 'boolean' ? { nitroInventory: c.nitroInventory } : {}),
     ...(typeof c.assetName === 'string' ? { assetName: c.assetName.slice(0, 100) } : {}),
-    ...(c.practice ? { practice: { kind: c.practice.kind, seed: c.practice.seed, section: c.practice.section } } : {}),
+    ...(c.practice ? { practice: { kind: c.practice.kind, seed: c.practice.seed, section: c.practice.section,
+      ...(c.practice.flying ? { flying: true } : {}) } } : {}),
   };
   const outcome = input.outcome ?? 'unverified';
   if (!['finished', 'stalled', 'timeout', 'incomplete', 'unverified'].includes(outcome)) {
@@ -92,10 +112,13 @@ export function normalizeRaceRecord(input, stage = 'import') {
     ...(input.diagnostic && /^(legacy|\d{12}-[a-f0-9]{8})$/.test(input.diagnostic.generation) &&
       /^[a-f0-9]{64}$/.test(input.diagnostic.modelSha256) ? { diagnostic: { generation: input.diagnostic.generation,
         modelSha256: input.diagnostic.modelSha256 } } : {}),
+    ...(input.verified === true ? { verified: true } : {}),
+    ...(Number.isSafeInteger(input.createdAt) && input.createdAt > 0 && input.createdAt <= 8_640_000_000_000_000
+      ? { createdAt: input.createdAt } : {}),
   };
 }
 
-export function raceRecords(runs, uploads) {
+export function raceRecords(runs, uploads, ranking) {
   let importedResults;
   let revision = 0;
   let writing = Promise.resolve();
@@ -103,6 +126,8 @@ export function raceRecords(runs, uploads) {
   const retentionFile = join(runs, '_record-retention.json');
   const outcomes = new Map();
   const finishCache = new Map();
+  const diagnostics = new Map();
+  const rankedCache = new Map();
   const mutate = action => {
     const result = writing.then(action);
     writing = result.catch(() => {});
@@ -126,6 +151,8 @@ export function raceRecords(runs, uploads) {
       typeof row?.raceRecord === 'string' && evaluationName.test(row.raceRecord) ? row.raceRecord : null) : [];
   }
   async function record(id) {
+    const temporary = diagnostics.get(id);
+    if (temporary && temporary.expires > Date.now()) return temporary.value;
     if (!(local.test(id) || legacy.test(id) || imported.test(id)) || await deleted(id)) return null;
     const file = pathFor(id);
     if (file) {
@@ -208,7 +235,108 @@ export function raceRecords(runs, uploads) {
     return { rows: rows.filter(Boolean), total: visible.length, next: offset + size < visible.length ? offset + size : null };
   }
 
+  async function ranked(available, write = false) {
+    const bundles = new Map();
+    const all = await inventory(null, false, bundles);
+    const groups = new Map();
+    const owners = new Map();
+    const present = new Set();
+    for (const entry of all) {
+      const stat = await lstat(entry.file).catch(ifMissing);
+      if (!stat?.isFile()) continue;
+      present.add(entry.id);
+      const stamp = `${stat.mtimeMs}/${stat.size}`;
+      let candidate = rankedCache.get(entry.id);
+      if (candidate?.stamp !== stamp) {
+        const value = await (entry.value ? Promise.resolve().then(() => normalizeRaceRecord(entry.value, 'evaluation')) :
+          record(entry.id)).catch(error => {
+          if (!(error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError)) throw error;
+          return null;
+        });
+        let row = null;
+        if (value && isRankable(entry, value)) {
+          const { configuration, durationMs, outcome, stage, steps, raceProtocol, importInfo, diagnostic } = value;
+          const fingerprint = entry.run ? finishAlias(entry.id) : createHash('sha256').update(JSON.stringify(value.edges)).digest('hex');
+          row = { id: entry.id, run: entry.run, scope: raceGroup(value), fingerprint, configuration,
+            durationMs, outcome, stage, steps, raceProtocol, importInfo, diagnostic, timestamp: value.createdAt ?? stat.mtimeMs };
+        }
+        candidate = { stamp, row };
+        rankedCache.set(entry.id, candidate);
+      }
+      if (!candidate.row) continue;
+      if (entry.run && !owners.has(entry.run)) owners.set(entry.run, ranking.owner(entry.run));
+      const modelId = owners.get(entry.run) ?? null;
+      const group = JSON.stringify([modelId, candidate.row.scope]);
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push({ ...candidate.row, modelId });
+    }
+    for (const id of rankedCache.keys()) if (!present.has(id)) rankedCache.delete(id);
+    const rows = [];
+    for (const group of groups.values()) {
+      group.sort((a, b) => a.durationMs - b.durationMs || a.timestamp - b.timestamp || a.id.localeCompare(b.id));
+      const seen = new Set();
+      for (const { fingerprint, ...row } of group) {
+        if (seen.has(fingerprint)) continue;
+        seen.add(fingerprint);
+        rows.push({ ...row, rank: seen.size });
+        if (seen.size === topTen.maxRecords) break;
+      }
+    }
+    if (write) {
+      const kept = new Set(rows.map(row => row.id));
+      const removed = all.filter(row => !kept.has(row.id));
+      const old = new Set(removed.filter(row => row.run ? ranking.legacy(row.run) : available.has(row.file)).map(row => row.file));
+      for (const [file, bundle] of bundles) if (bundle.obsolete.size) old.add(file);
+      async function backup(file) {
+        if (!ranking.backup) return;
+        const destination = join(ranking.backup, relative(runs, file));
+        await mkdir(dirname(destination), { recursive: true });
+        try { await copyFile(file, destination, constants.COPYFILE_EXCL); }
+        catch (error) { if (error.code !== 'EEXIST' && error.code !== 'ENOENT') throw error; }
+      }
+      for (const file of old) await backup(file);
+      if (old.size && ranking.backup) {
+        const report = join(ranking.backup, 'migration.json');
+        const previous = await read(report).catch(ifMissing);
+        const backedUp = [...new Set([...(previous?.backedUp ?? []), ...[...old].map(file => relative(runs, file))])];
+        await writeJson(report, { backedUp, checkedAt: new Date().toISOString() });
+      }
+      for (const { file, index } of removed) {
+        if (index === undefined) await rm(file, { force: true });
+        else bundles.get(file).obsolete.add(index);
+      }
+      for (const [file, { keys, obsolete, original }] of bundles) {
+        if (!obsolete.size) continue;
+        if (!old.has(file)) await backup(file);
+        for (const index of obsolete) keys[index] = null;
+        const length = keys.findLastIndex(Boolean) + 1;
+        if (length) await writeJson(file, keys.slice(0, length), original);
+        else await rm(file, { force: true });
+      }
+      if (removed.length) {
+        importedResults = undefined;
+        finishCache.clear();
+        revision += 1;
+      }
+    }
+    return rows.sort((a, b) => a.configuration.track.localeCompare(b.configuration.track) ||
+      a.configuration.kart - b.configuration.kart || a.scope.localeCompare(b.scope) || a.rank - b.rank || a.id.localeCompare(b.id));
+  }
+
+  let oldImports;
+  let roster;
+  const rankedSweep = async () => {
+    oldImports ??= new Set((await entries(uploads)).map(item => join(uploads, item.name)));
+    for (const [id, value] of diagnostics) if (value.expires <= Date.now()) diagnostics.delete(id);
+    const rows = await ranked(oldImports, true);
+    const next = rows.map(row => row.id).join(' ');
+    if (roster !== next) revision += 1;
+    roster = next;
+    return rows;
+  };
+
   async function retention() {
+    if (ranking) return topTen;
     const saved = await read(retentionFile).catch(ifMissing);
     return saved ? validRetention(saved) : defaultRetention;
   }
@@ -272,12 +400,14 @@ export function raceRecords(runs, uploads) {
   }
 
   function sweep() {
-    if (!sweeping) sweeping = mutate(async () => prune(await retention())).finally(() => { sweeping = undefined; });
+    if (!sweeping) sweeping = mutate(async () => ranking ? rankedSweep() : prune(await retention()))
+      .finally(() => { sweeping = undefined; });
     return sweeping;
   }
 
   function setRetention(input) {
     return mutate(async () => {
+      if (ranking) throw Object.assign(new Error('游戏记录固定保留同赛制前十。'), { statusCode: 409 });
       const settings = validRetention(input);
       await mkdir(runs, { recursive: true });
       await writeJson(retentionFile, settings);
@@ -290,10 +420,11 @@ export function raceRecords(runs, uploads) {
     const recordings = (Array.isArray(input) ? input : [input]).map(item => normalizeRaceRecord(item));
     if (!recordings.length || recordings.length > 100) throw new TypeError('每次导入 1 至 100 局。');
     const settings = await retention();
+    if (ranking) oldImports ??= new Set((await entries(uploads)).map(item => join(uploads, item.name)));
     await mkdir(uploads, { recursive: true });
     const saved = [];
     for (const row of recordings) {
-      if (settings.finishedOnly && row.outcome !== 'finished') continue;
+      if (settings.finishedOnly && row.outcome !== 'finished' || ranking && !isRankable({}, row)) continue;
       const bytes = JSON.stringify(row);
       const hash = createHash('sha256').update(bytes).digest('hex');
       const file = join(uploads, hash + '.json');
@@ -314,6 +445,10 @@ export function raceRecords(runs, uploads) {
     }
     importedResults = undefined;
     if (saved.length) revision += 1;
+    if (ranking) {
+      const retained = new Set((await rankedSweep()).map(row => row.id));
+      return [...new Set(saved)].filter(id => retained.has(id));
+    }
     if (!await prune(settings)) return saved;
     const retained = await Promise.all(saved.map(id => access(pathFor(id)).then(() => id, ifMissing)));
     return retained.filter(Boolean);
@@ -395,15 +530,20 @@ export function raceRecords(runs, uploads) {
   }
 
   function removeRun(run, deleteRun) {
+    return removeRuns([run], deleteRun);
+  }
+  function removeRuns(runsToRemove, deleteRun) {
     return mutate(async () => {
-      if (!deleteRun(run)) return false;
-      finishCache.delete(run);
+      const deletedRuns = new Set(runsToRemove.filter(deleteRun).map(run => {
+        finishCache.delete(run);
+        return run.toLowerCase();
+      }));
+      if (!deletedRuns.size) return false;
       revision += 1;
-      const runId = run.toLowerCase();
       if ((await lstat(uploads).catch(ifMissing))?.isDirectory()) {
         for (const item of await entries(uploads)) {
           const [source, name] = item.name.toLowerCase().split('~');
-          if (item.isFile() && item.name.endsWith('.deleted') && ['local', 'legacy'].includes(source) && name === runId) {
+          if (item.isFile() && item.name.endsWith('.deleted') && ['local', 'legacy'].includes(source) && deletedRuns.has(name)) {
             await rm(join(uploads, item.name), { force: true });
           }
         }
@@ -444,6 +584,10 @@ export function raceRecords(runs, uploads) {
   }
 
   return { record, list, save: input => mutate(() => save(input)), importedFinishes, localFinishes,
-    remove: id => mutate(() => remove(id)), removeRun, removedIds, evaluationKeys, hasEvaluationKeys, replayable, retention,
+    ranked: () => mutate(() => ranked()),
+    diagnostic(id, value) {
+      diagnostics.set(id, { value: normalizeRaceRecord(value), expires: Date.now() + 15 * 60_000 });
+    },
+    remove: id => mutate(() => remove(id)), removeRun, removeRuns, removedIds, evaluationKeys, hasEvaluationKeys, replayable, retention,
     setRetention, sweep, revision: () => revision, waitForWrites: () => writing };
 }

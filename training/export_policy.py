@@ -11,7 +11,7 @@ import onnx
 from stable_baselines3 import PPO
 import torch
 from environment import ACTION_HEADS, DEFAULT_KART, DEFAULT_TRACK, FULL_ACTIONS, OFFSETS
-from settings import validated
+from settings import saved_settings, validated
 
 
 class PolicyLogits(torch.nn.Module):
@@ -26,9 +26,13 @@ class PolicyLogits(torch.nn.Module):
 
 
 def export_policy(model, output, track=DEFAULT_TRACK, kart=DEFAULT_KART, settings=None, config=None):
+    return export_actor(model.policy, output, track, kart, settings, config)
+
+
+def export_actor(policy, output, track, kart, settings, config):
     settings = validated(settings)
-    wrapper = PolicyLogits(model.policy).eval()
-    dimensions = model.observation_space.shape[0]
+    wrapper = PolicyLogits(policy).eval()
+    dimensions = policy.observation_space.shape[0]
     full = dimensions != 4
     multi = full and settings['multiHeadActions']
     # 固定样本用于检查浏览器运行时和 PyTorch 的 logits 与动作。
@@ -39,7 +43,7 @@ def export_policy(model, output, track=DEFAULT_TRACK, kart=DEFAULT_KART, setting
     ], dtype=torch.float32)
     if full:
         probes = torch.nn.functional.pad(probes, (0, dimensions - 4))
-    probes = probes.to(model.device)
+    probes = probes.to(policy.device)
     with torch.no_grad():
         logits = wrapper(probes)
     metadata = {
@@ -52,12 +56,12 @@ def export_policy(model, output, track=DEFAULT_TRACK, kart=DEFAULT_KART, setting
         **{key: config[key] for key in ("gameRevision", "trackHash", "kartHash", "raceMode", "laps",
                                         "raceProtocol", "policyProtocol") if config and key in config},
         "observationSize": dimensions,
-        "trainingDevice": model.device.type,
+        "trainingDevice": policy.device.type,
         **({"actionHeads": ACTION_HEADS} if multi else {}),
         **({"actions": list(FULL_ACTIONS) + ([mask | 64 for mask in FULL_ACTIONS] if settings['instant'] else [])}
            if full else {"offsets": list(OFFSETS)}),
         "probes": [{"input": values.tolist(), "logits": scores.tolist(),
-                    "action": model.predict(values.detach().cpu().numpy(), deterministic=True)[0].tolist()}
+                    "action": policy.predict(values.detach().cpu().numpy(), deterministic=True)[0].tolist()}
                    for values, scores in zip(probes, logits)],
     }
     with TemporaryDirectory(dir=output) as temporary:
@@ -96,7 +100,8 @@ def main():
     else:
         from checkpoint import read_checkpoint
         config = read_checkpoint(args.run / "checkpoint.zip")["config"]
-    export_policy(model, args.run, config.get("track", DEFAULT_TRACK), config.get("kart", DEFAULT_KART), config.get('settings'), config)
+    export_policy(model, args.run, config.get("track", DEFAULT_TRACK), config.get("kart", DEFAULT_KART),
+                  saved_settings(config.get('settings')), config)
 
 
 if __name__ == "__main__":

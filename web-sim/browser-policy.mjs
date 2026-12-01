@@ -4,8 +4,8 @@ import { kartId, trackId } from './kartsim.mjs';
 env.wasm.numThreads = 1;
 env.wasm.wasmPaths = '/api/ort/';
 
-export async function loadPolicy(base, expectedTrack = trackId, expectedKart = kartId, expected = {}) {
-  const response = await fetch(base + '/policy.json');
+export async function loadPolicy(base, expectedTrack = trackId, expectedKart = kartId, expected = {}, requestedGeneration) {
+  const response = await fetch(base + '/policy.json' + (requestedGeneration ? '?generation=' + encodeURIComponent(requestedGeneration) : ''));
   if (!response.ok) throw new Error('模型的运行参数不可用。');
   const metadata = await response.json();
   const full = ['ppkdc-full-v1', 'ppkdc-full-v2'].includes(metadata.format);

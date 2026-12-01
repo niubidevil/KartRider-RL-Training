@@ -11,6 +11,10 @@ import { promisify } from 'node:util';
 import { inflateSync } from 'node:zlib';
 import { createServer } from '../.runtime/KartSim-main/client/node_modules/vite/dist/node/index.js';
 import { sameModelId, trainingJobs, validRunName } from './jobs.mjs';
+import { modelHistory } from './model-history.mjs';
+import { driverUpdates } from './driver-updates.mjs';
+import { bestOfficial, taskMonitor } from './task-monitor.mjs';
+import { recordFrameMs } from './recording-format.mjs';
 import { championsByProtocol, pairedRanking, rankedChampion, slowerSections, summarizeRaces } from './qualification.mjs';
 import { inspectEnvironment } from './doctor.mjs';
 import { createTuner } from './tuning.mjs';
@@ -34,7 +38,7 @@ const { archiveReader } = await import('./archive-files.mjs');
 import { raceRecords } from './race-records.mjs';
 const resources = await import('./manage-resources.mjs');
 const { loadVehicleProfile } = await import('./vehicle-profile.mjs');
-const { prepareRaceImport } = await import('./record-import.mjs');
+const { verifyRaceImport } = await import('./record-import.mjs');
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mirror = join(gameRoot, 'mirror');
@@ -55,7 +59,9 @@ const trackFile = join(mirror, 'p3553', archive);
 const stateDir = process.env.PPKDC_STATE_DIR ?? join(root, '.runtime', 'jobs');
 const personalFile = join(stateDir, 'preferences', 'personal-times.json');
 const jobs = trainingJobs(root, python, stateDir, runs);
-const records = raceRecords(runs, join(runs, '_imported-records'));
+const records = raceRecords(runs, join(runs, '_imported-records'), {
+  owner: jobs.owner, legacy: jobs.legacy, backup: join(stateDir, 'legacy-game-records'),
+});
 const migrationHold = join(root, '.runtime', 'migration-hold');
 let exporting = false;
 let managingAssets = false;
@@ -71,6 +77,16 @@ const remoteJobs = () => fleet.configured ? fleet.list() : [];
 const tuner = createTuner(process.env.PPKDC_TUNING_DIR ?? join(root, '.runtime', 'tuning'), jobs);
 const migrations = join(root, '.runtime', 'migrations');
 const execute = promisify(execFile);
+let removingModels = 0;
+const drivers = driverUpdates(runs, async directory => {
+  try {
+    await execute(python, [join(root, 'training', 'rebuild_driver.py'), directory], {
+      cwd: root, windowsHide: true, timeout: 90_000, maxBuffer: 64 * 1024,
+    });
+  } catch (error) {
+    throw new Error(error.stderr?.trim().split(/\r?\n/).at(-1) || error.message);
+  }
+});
 const compute = execute(python, [join(root, 'training', 'runtime_probe.py')], { timeout: 25_000, windowsHide: true })
   .then(({ stdout }) => { computeStatus = JSON.parse(stdout); return computeStatus; }).catch(() => computeStatus);
 const evaluationCache = new Map();
@@ -151,13 +167,22 @@ async function modelTool(...args) {
   }
 }
 
-async function exportModel(name) {
-  const checkpoint = join(runs, name, 'checkpoint.zip');
+async function exportModel(name, which) {
+  if (which !== null && which !== 'best' && which !== 'last') throw new TypeError('请选择最佳或最后模型。');
+  const run = join(runs, name);
+  const publication = publishedState(run);
+  const best = which === 'best' ? bestOfficial(run, publication) :
+    which === null && jobs.savedFastestMode(name) ? publication?.fastest : null;
+  if (which === 'best' && !best) throw Object.assign(new Error('这项任务尚无正式完赛的模型封存。'), { statusCode: 404 });
+  let checkpoint = join(run, 'checkpoint.zip');
+  if (best) checkpoint = publishedFile(run, 'checkpoint.zip', publication, best.generation);
+  else if (!existsSync(checkpoint) && publication) checkpoint = publishedFile(run, 'checkpoint.zip', publication);
   await access(checkpoint);
   const directory = await mkdtemp(join(root, '.runtime', 'model-export-'));
   const file = join(directory, 'model.zip');
   try {
-    await modelTool('export', checkpoint, file);
+    const expected = best?.generation === 'legacy' && Number.isSafeInteger(best.steps) ? ['--expected-steps', String(best.steps)] : [];
+    await modelTool('export', checkpoint, file, ...expected);
     return await readFile(file);
   } finally {
     await rm(file, { force: true });
@@ -184,7 +209,7 @@ async function receiveModel(request) {
       },
     }), createWriteStream(input, { flags: 'wx' }));
     if (bytes !== length) throw new TypeError('模型包尚未传输完整。');
-    const metadata = await modelTool('inspect', input);
+    const metadata = await modelTool('inspect', input, join(scratch, 'policy.zip'));
     if (exporting) throw Object.assign(new Error('正在建立迁移快照。'), { statusCode: 409 });
     const name = 'model-' + randomUUID();
     await rename(scratch, join(runs, name));
@@ -194,7 +219,7 @@ async function receiveModel(request) {
     return result;
   } finally {
     if (!registered) {
-      await rm(join(current, 'checkpoint.zip'), { force: true });
+      await Promise.all(['checkpoint.zip', 'policy.zip', 'policy.json', 'policy.onnx'].map(file => rm(join(current, file), { force: true })));
       await rmdir(current);
     }
   }
@@ -261,8 +286,9 @@ async function listRuns() {
         baseline: report.baseline.map(stripTrace), candidate: report.candidate.map(stripTrace),
         ...(report.evaluationPlan ? qualifiedReport(report) : {}),
         ...(report.standard ? {
-          standard: { candidate: stripTrace(report.standard.candidate), baseline: stripTrace(report.standard.baseline) },
-          debug: { candidate: report.debug.candidate.map(stripTrace), baseline: report.debug.baseline.map(stripTrace) },
+          standard: { candidate: stripTrace(report.standard.candidate),
+            ...(report.standard.baseline ? { baseline: stripTrace(report.standard.baseline) } : {}) },
+          ...(report.debug ? { debug: { candidate: report.debug.candidate.map(stripTrace), baseline: report.debug.baseline.map(stripTrace) } } : {}),
         } : {}),
         ...(report.courseReview ? { courseReview: report.courseReview } : {}),
         ...(stable ? { stable } : {}),
@@ -411,8 +437,13 @@ const app = await createServer({
           if (request.method === 'GET' && path === '/api/records') {
             const page = Number(url.searchParams.get('offset') ?? 0);
             if (!Number.isSafeInteger(page) || page < 0) throw new TypeError('记录分页无效。');
-            return reply(response, 200, await records.list(url.searchParams.get('run'), page,
-              url.searchParams.get('standalone') === '1', !exporting && !held()));
+            const run = url.searchParams.get('run');
+            const model = url.searchParams.get('model');
+            const standalone = url.searchParams.get('standalone') === '1';
+            const rows = (await records.ranked()).filter(row => (!run || row.run === run) &&
+              (!model || row.modelId === model) && (!standalone || row.modelId === null));
+            return reply(response, 200, { rows: rows.slice(page, page + 100), total: rows.length,
+              next: page + 100 < rows.length ? page + 100 : null });
           }
           if (request.method === 'GET' && path.startsWith('/api/records/')) {
             const id = path.slice('/api/records/'.length);
@@ -420,12 +451,28 @@ const app = await createServer({
             if (!record) return reply(response, 404, { error: '找不到该局记录。' });
             return reply(response, 200, record);
           }
+          const history = /^\/api\/models\/([^/]+)\/history$/.exec(path);
+          if (request.method === 'GET' && path === '/api/model-history') {
+            const games = await records.ranked();
+            const collected = await Promise.all(jobs.catalog().map(async model => ({ id: model.id, label: model.label,
+              history: await modelHistory(runs, model, games.filter(row => row.modelId === model.id)),
+            })));
+            return reply(response, 200, collected);
+          }
+          if (request.method === 'GET' && history) {
+            const model = jobs.catalog().find(item => item.id === history[1]);
+            if (!model) return reply(response, 404, { error: '找不到该模型。' });
+            const games = (await records.ranked()).filter(row => row.modelId === model.id);
+            return reply(response, 200, { id: model.id, label: model.label, history: await modelHistory(runs, model, games) });
+          }
           if (request.method === 'GET' && path.startsWith('/api/models/')) {
             const name = path.slice('/api/models/'.length);
             if (!validRunName(name)) throw new TypeError('模型任务编号无效。');
-            const model = await exportModel(name);
+            const which = url.searchParams.get('which');
+            const model = await exportModel(name, which);
+            const filename = which ? name + '-' + which + '-model.zip' : name + '-model.zip';
             response.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': model.length,
-              'Content-Disposition': 'attachment; filename=' + name + '-model.zip' });
+              'Content-Disposition': 'attachment; filename=' + filename });
             return response.end(model);
           }
           if (request.method === 'GET' && path === '/api/personal-records') return reply(response, 200, personal);
@@ -490,24 +537,48 @@ const app = await createServer({
             selected.gameRevision = gameRevision;
             const allRuns = await listRuns();
             const omitted = await records.removedIds();
-            const allJobs = [...jobs.list(omitted), ...remoteJobs()].sort((a, b) => b.name.localeCompare(a.name));
+            const localJobs = jobs.list(omitted);
+            const allJobs = [...localJobs, ...remoteJobs()].sort((a, b) => b.name.localeCompare(a.name));
             const saved = allRuns.filter(run => sameSelection(run.config, selected));
             const paired = pairedRanking(saved);
-            const standings = buildStandings(allRuns, allJobs, gameRevision,
-              [...await records.localFinishes(), ...await records.importedFinishes()], omitted);
+            const ranked = await records.ranked();
+            const standings = buildStandings([], allJobs.map(job => ({ ...job, bestEpisode: null })), gameRevision,
+              ranked.map(row => ({ ...row, timeMs: row.durationMs, stage: row.modelId ? 'evaluation' : row.stage })));
+            const models = jobs.catalog(localJobs).map(model => ({ id: model.id, label: model.label,
+              exportRun: model.members.find(item => item.recoverable)?.name,
+              active: model.members.some(item => ['queued', 'running', 'pausing', 'evaluating'].includes(item.status)),
+              selections: model.members.map(item => ({ name: item.name, track: item.track, kart: item.kart,
+                gameRevision: item.gameRevision, trackHash: item.trackHash, kartHash: item.kartHash, laps: item.laps,
+                raceMode: item.raceMode, liveGeneration: item.liveGeneration ?? null, status: item.status, settings: item.settings,
+                hasPolicy: item.hasPolicy, recoverable: item.recoverable, automatic: item.automatic, stopReason: item.stopReason,
+                fastest: item.fastest })),
+            }));
             await Promise.all(standings.bestRaces.map(async race => {
               if (race.recordId && !await records.replayable(race.recordId)) delete race.recordId;
             }));
-            const archive = new Map(allRuns.map(({ name, config, hasPolicy, candidate, baseline, publication, courseReview }) =>
-              [name, { name, ...config, hasPolicy, publication, courseReview, evaluationCount: candidate.length, baselineCount: baseline.length }]));
-            for (const model of jobs.models()) archive.set(model.name, { ...archive.get(model.name), ...model });
+            const byName = new Map(localJobs.map(job => [job.name, job]));
+            const archive = new Map(allRuns.map(({ name, config, hasPolicy, candidate, baseline, publication, courseReview }) => {
+              const local = byName.get(name);
+              const monitor = local?.monitor ?? { ...taskMonitor(join(runs, name), publication, omitted),
+                stage: config.parent || config.derivedFrom ? 2 : 1,
+                finishAware: config.policyProtocol?.definition?.observation ? false : null,
+                pace: { elapsedSeconds: config.updateSeconds, drivenHours: Number.isFinite(config.metrics?.physicalSteps)
+                  ? config.metrics.physicalSteps * recordFrameMs / 3_600_000 : null } };
+              return [name, { name, ...config, monitor, hasPolicy, publication, courseReview,
+                evaluationCount: candidate.length, baselineCount: baseline.length }];
+            }));
+            for (const model of jobs.models()) {
+              const entry = archive.get(model.name) ?? { monitor: byName.get(model.name)?.monitor ??
+                taskMonitor(join(runs, model.name), undefined, omitted) };
+              archive.set(model.name, { ...entry, ...model });
+            }
             return reply(response, 200, {
-              jobs: allJobs, ...standings, recordRevision: records.revision(),
+              jobs: allJobs, models, activeGameRevision: gameRevision, ...standings, recordRevision: records.revision(),
               archiveRuns: [...archive.values()],
               runs: saved.map(run => ({ ...run, qualification: paired.decisions.get(run.name) })),
               champion: rankedChampion(saved, paired), champions: championsByProtocol(saved, paired),
               workers: fleet.configured ? fleet.workers() : [], remoteEnabled: fleet.configured,
-              migrationHeld: held(),
+              migrationHeld: held(), driverUpdates: drivers.status(models.flatMap(model => model.selections)),
               host: { cpus: availableParallelism(), freeBytes: freemem(), memoryBytes: totalmem(), compute: computeStatus },
             });
           }
@@ -551,16 +622,26 @@ const app = await createServer({
             if (path === '/api/records/remove' || path === '/api/models/remove') {
               const { id } = await readJson(request);
               if (exporting || held()) return reply(response, 409, { error: '请先完成当前迁移操作。' });
-              const removed = path === '/api/records/remove' ? await records.remove(id) : await records.removeRun(id, name => {
-                if (diagnosticRuns.has(name.toLowerCase())) {
+              const related = path === '/api/models/remove' ? jobs.catalog().find(model => model.id === id)?.members : undefined;
+              const names = related?.map(member => member.name) ?? [id];
+              const checkModel = name => {
+                if (drivers.uses(name)) throw Object.assign(new Error('正在补齐该模型的浏览器司机。'), { statusCode: 409 });
+                if (diagnosticRuns.has(String(name).toLowerCase())) {
                   throw Object.assign(new Error('正在使用该模型重测。'), { statusCode: 409 });
                 }
                 if (remoteJobs().some(job => sameModelId(job.resume, name) &&
                   ['queued', 'running', 'evaluating'].includes(job.status))) {
                   throw Object.assign(new Error('该模型仍被训练节点使用。'), { statusCode: 409 });
                 }
-                return jobs.removeModel(name);
-              });
+                return jobs.removeModel(name, true);
+              };
+              let removed;
+              if (path === '/api/records/remove') removed = await records.remove(id);
+              else if (names.filter(checkModel).length) {
+                removingModels++;
+                try { removed = await records.removeRuns(names, name => jobs.removeModel(name)); }
+                finally { removingModels--; }
+              }
               return reply(response, removed ? 200 : 404, removed ? { removed } : { error: '找不到所选项目。' });
             }
             const asset = /^\/api\/resources\/(tracks|vehicles)\/(enable|disable|import)$/.exec(path);
@@ -598,7 +679,8 @@ const app = await createServer({
               if (exporting) return reply(response, 409, { error: '正在建立迁移快照。' });
               const batch = Array.isArray(input) ? input : [input];
               if (!batch.length || batch.length > 100) throw new TypeError('每次导入 1 至 100 局。');
-              const prepared = await Promise.all(batch.map(prepareRaceImport));
+              const prepared = [];
+              for (const entry of batch) prepared.push(await verifyRaceImport(entry));
               if (exporting) return reply(response, 409, { error: '正在建立迁移快照。' });
               const ids = await records.save(prepared);
               return reply(response, 201, { ids, discarded: batch.length - ids.length });
@@ -618,22 +700,42 @@ const app = await createServer({
               const source = publishedFile(directory, 'policy.zip', index, selected);
               if (!existsSync(source)) return reply(response, 404, { error: '此任务没有可重测的模型封存。' });
               diagnosticRuns.add(key);
+              let scratch;
               try {
+                scratch = await mkdtemp(join(directory, '_retest-'));
                 const { stdout } = await execute(python, [join(root, 'training', 'resample.py'), source,
-                  join(directory, 'records'), selected, scenario], {
+                  scratch, selected, scenario], {
                   cwd: root, windowsHide: true, timeout: 300_000, maxBuffer: 64 * 1024,
                 });
                 const result = JSON.parse(stdout);
                 const id = 'local~' + run + '~' + result.record;
+                const file = join(scratch, result.record + '.json');
+                if (result.outcome !== 'finished' || scenario !== 'standard-v1') {
+                  const diagnostic = JSON.parse(await readFile(file, 'utf8'));
+                  records.diagnostic(id, diagnostic);
+                  await rm(file, { force: true });
+                  return reply(response, 201, { ...result, id });
+                }
+                const destination = join(directory, 'records');
+                await mkdir(destination, { recursive: true });
+                await rename(file, join(destination, result.record + '.json'));
                 await records.sweep();
                 return reply(response, 201, { ...result, id: await records.replayable(id) ? id : null });
               } catch (error) {
                 return reply(response, 422, { error: '无法重测 · ' + (error.stderr?.trim().split(/\r?\n/).at(-1) ?? error.message) });
               } finally {
                 diagnosticRuns.delete(key);
+                if (scratch) {
+                  for (const file of await readdir(scratch)) await rm(join(scratch, file), { force: true });
+                  await rmdir(scratch);
+                }
               }
             }
             const payload = await readJson(request);
+            if (path === '/api/drivers/update-missing') {
+              if (exporting || held() || removingModels) return reply(response, 409, { error: '请等待模型清理或迁移完成。' });
+              return reply(response, 202, drivers.start(jobs.catalog().flatMap(model => model.members)));
+            }
             if (path === '/api/game-versions/select' || path === '/api/game-versions/install') {
               const revision = typeof payload.revision === 'string' ? payload.revision.toLowerCase() : null;
               if (!validRevision(revision)) throw new TypeError('请输入 KartSim 的完整 40 位提交号。');
@@ -685,6 +787,9 @@ const app = await createServer({
               return reply(response, 202, jobs.derive(derive[1], payload));
             }
             if (path === '/api/training' || training) {
+              if (training?.[2] === 'resume' && drivers.uses(training[1])) {
+                return reply(response, 409, { error: '请等待该模型的浏览器司机更新完成。' });
+              }
               if (managingAssets) return reply(response, 409, { error: '正在准备训练资源。' });
               if (!training && payload.device === 'cuda' && (payload.workerId || !(await compute).cuda)) {
                 throw new TypeError('当前训练电脑的 PyTorch 无可用 CUDA。');
@@ -695,16 +800,20 @@ const app = await createServer({
               if (!training && payload.workerId && !sameSelection(payload, defaultSelection)) {
                 throw new TypeError('多图车训练仅在本机可用。');
               }
-              if (!training && payload.workerId && (payload.targetRaces || payload.checkpointRaces || payload.automatic || payload.course)) {
+              if (!training && payload.workerId && (payload.trainingHours || payload.targetRaces || payload.checkpointRaces || payload.automatic || payload.course)) {
                 throw new TypeError('按局和固参自动训练目前使用本机训练槽。');
               }
               if (!training && payload.workerId && payload.customParameters !== undefined) {
                 throw new TypeError('自定义模式目前使用本机训练槽。');
               }
+              if (!training && payload.workerId && (payload.modelId || payload.modelLabel)) {
+                throw new TypeError('按模型派发目前使用本机训练槽。');
+              }
               return reply(response, 202, training ? jobs.update(training[1], training[2], payload)
                 : payload.workerId ? fleet.enqueue(payload.workerId, payload) : jobs.start(payload));
             }
             if (path === '/api/migration/export') {
+              if (drivers.running) return reply(response, 409, { error: '请等待浏览器司机更新完成再导出。' });
               if (exporting || managingAssets || [...jobs.list(), ...remoteJobs()].some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
                 return reply(response, 409, { error: '导出前请暂停训练。' });
               }

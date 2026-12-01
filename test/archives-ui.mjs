@@ -10,6 +10,7 @@ const runtime = resolve('.runtime');
 const scratch = await mkdtemp(join(runtime, 'archive-ui-'));
 assert.equal(dirname(scratch), runtime);
 const port = Number(process.env.PPKDC_ARCHIVE_UI_PORT ?? 8951);
+const origin = 'http://127.0.0.1:' + port;
 const runs = join(scratch, 'runs');
 const jobs = join(scratch, 'jobs');
 const run = 'test-zip-only';
@@ -36,7 +37,9 @@ try {
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, JSON.stringify({ ...keyRecording(configuration, [[0, 2, 1]], 'finished', 96), stage: 'evaluation' }));
   const manual = join(dir, 'records', 'train-000000000064-aaaaaaaa.json');
+  const second = join(dir, 'records', 'eval-002.json');
   await writeFile(manual, JSON.stringify(keyRecording(configuration, [], 'timeout', 128)));
+  await writeFile(second, JSON.stringify({ ...keyRecording(configuration, [], 'finished', 128), stage: 'evaluation' }));
   await writeFile(join(dir, 'policy.zip'), 'test archive');
   await writeFile(join(dir, 'evaluation.json'), JSON.stringify({ config: configuration, candidate: [race], baseline: [], steps: 64 }));
   await mkdir(join(runs, 'test-checkpoint-only'));
@@ -48,9 +51,13 @@ try {
   }
   await startServer();
   const { chromium } = createRequire(import.meta.url)(process.env.PPKDC_PLAYWRIGHT_ROOT);
-  browser = await chromium.launch({ executablePath: process.env.PPKDC_BROWSER ?? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe' });
+  browser = await chromium.launch({ executablePath: process.env.PPKDC_BROWSER ?? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    args: ['--disable-background-networking'] });
   const page = await browser.newPage();
-  await page.goto('http://localhost:' + port + '/web/#data');
+  page.setDefaultTimeout(60_000);
+  page.setDefaultNavigationTimeout(90_000);
+  await page.goto(origin + '/web/#data', { waitUntil: 'domcontentloaded' });
+  await page.locator('#archive-model').selectOption(run);
   await page.locator('#archive-records li').first().waitFor();
   await page.locator('#archive-model').selectOption('test-checkpoint-only');
   assert.ok(await page.locator('#archive-delete-model').isEnabled());
@@ -58,8 +65,10 @@ try {
   const dialog = page.locator('#archive-confirm');
   await page.locator('#archive-records li').filter({ hasText: '0.128 秒' }).getByRole('button', { name: '删除单局' }).click();
   await dialog.getByRole('button', { name: '确认删除' }).click();
-  await page.getByText('单局记录已删除。', { exact: true }).waitFor();
+  await page.getByText('游戏记录已删除。', { exact: true }).waitFor();
+  await assert.rejects(access(second), { code: 'ENOENT' });
   await assert.rejects(access(manual), { code: 'ENOENT' });
+  await access(join(jobs, 'legacy-game-records', run, 'records', 'train-000000000064-aaaaaaaa.json'));
   await access(join(dir, 'policy.zip'));
   await page.locator('#archive-delete-model').click();
   await dialog.getByRole('button', { name: '取消' }).click();
@@ -73,14 +82,14 @@ try {
   await assert.rejects(access(join(jobs, run + '.log')), { code: 'ENOENT' });
   const modelOption = name => page.locator('#archive-model option[value="' + name + '"]');
   await modelOption(run).waitFor({ state: 'detached' });
-  await page.getByText('暂无单局记录。', { exact: true }).waitFor();
-  const afterDeletion = await page.request.get('http://localhost:' + port + '/api/status');
+  await page.getByText('暂无已验证的完赛成绩。', { exact: true }).waitFor();
+  const afterDeletion = await page.request.get(origin + '/api/status');
   assert.ok(afterDeletion.ok());
   const status = await afterDeletion.json();
   assert.equal(status.bestRaces.length, 0);
   assert.ok(!status.jobs.some(job => job.name === run));
   assert.ok(!status.archiveRuns.some(archive => archive.name === run));
-  const deletedLog = await page.request.get('http://localhost:' + port + '/api/training/' + run + '/log');
+  const deletedLog = await page.request.get(origin + '/api/training/' + run + '/log');
   assert.equal(deletedLog.status(), 404);
   await page.locator('#archive-model').selectOption(orphan);
   await page.locator('#archive-delete-model').click();
@@ -90,7 +99,7 @@ try {
   await assert.rejects(access(join(jobs, orphan + '.log')), { code: 'ENOENT' });
   await stopServer();
   await startServer();
-  await page.reload();
+  await page.reload({ waitUntil: 'domcontentloaded' });
   await page.locator('#archive-model').selectOption('test-checkpoint-only');
   assert.equal(await modelOption(run).count(), 0);
   assert.equal(await modelOption(orphan).count(), 0);
@@ -98,50 +107,44 @@ try {
   await dialog.getByRole('button', { name: '确认删除' }).click();
   await page.getByText('模型及关联数据已删除。', { exact: true }).waitFor();
   await assert.rejects(access(join(runs, 'test-checkpoint-only', 'checkpoint.zip')), { code: 'ENOENT' });
-  const retentionRun = 'retention-example';
-  const retentionDir = join(runs, retentionRun);
-  const oldRecord = join(retentionDir, 'records', 'train-000000000064-aaaaaaaa.json');
-  const kept = join(retentionDir, 'records', 'train-000000000128-aaaaaaaa.json');
-  await mkdir(dirname(oldRecord), { recursive: true });
-  await writeFile(join(retentionDir, 'evaluation.json'), JSON.stringify({ config: configuration, candidate: [], baseline: [] }));
-  await writeFile(oldRecord, JSON.stringify(keyRecording(configuration, [], 'timeout', 112)));
-  await writeFile(kept, JSON.stringify(keyRecording(configuration, [], 'finished', 96)));
-  await page.locator('#archive-model').selectOption('');
-  await page.getByRole('button', { name: '保存设置' }).waitFor();
-  assert.equal(await page.getByLabel('保存上限（条）').inputValue(), '');
-  await page.getByLabel('保存上限（条）').fill('1');
-  await page.getByLabel('仅保留完赛记录').check();
-  await page.getByRole('button', { name: '保存设置' }).click();
-  await dialog.getByRole('button', { name: '取消' }).click();
-  await access(oldRecord);
-  await page.getByRole('button', { name: '保存设置' }).click();
-  await dialog.getByRole('button', { name: '确认保存并清理' }).click();
-  await page.getByText('设置已保存，已清理 1 条单局记录。').waitFor();
-  await assert.rejects(access(oldRecord), { code: 'ENOENT' });
-  await access(kept);
-  await access(join(retentionDir, 'evaluation.json'));
-  await page.reload();
-  await page.waitForFunction(() => document.getElementById('retention-limit').value === '1');
-  assert.ok(await page.getByLabel('仅保留完赛记录').isChecked());
-  const next = join(retentionDir, 'records', 'train-000000000192-aaaaaaaa.json');
-  await writeFile(next, JSON.stringify(keyRecording(configuration, [], 'finished', 80)));
-  await page.locator('#archive-records li').filter({ hasText: '0.080 秒' }).waitFor();
-  await assert.rejects(access(kept), { code: 'ENOENT' });
-  await access(next);
-  assert.equal((await page.request.get('http://localhost:' + port + '/api/records/local~' +
-    retentionRun + '~train-000000000128-aaaaaaaa')).status(), 404);
-  await page.goto('http://localhost:' + port + '/web/#training-manual');
-  await page.locator('.catalog').waitFor();
-  for (const id of ['course-picker', 'kart-picker']) {
-    const picker = page.locator('#' + id);
-    assert.equal(await picker.evaluate(element => element.open), false);
-    await picker.locator('summary').click();
-    assert.equal(await picker.evaluate(element => element.open), true);
+  const retention = await page.request.get(origin + '/api/records/retention');
+  assert.deepEqual(await retention.json(), { maxRecords: 10, finishedOnly: true, ranked: true });
+  await page.goto(origin + '/web/#training-manual', { waitUntil: 'domcontentloaded' });
+  await page.locator('.training-panel .catalog').waitFor();
+  await page.waitForFunction(() => ['model-picker', 'course-picker'].every(id => !document.getElementById(id).disabled));
+  const gallery = page.locator('#selection-gallery');
+  for (const width of [320, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const [id, noun] of [['model-picker', '模型'], ['course-picker', '地图'], ['kart-picker', '车型']]) {
+      const picker = page.locator('#' + id);
+      await picker.press('Enter');
+      await gallery.getByRole('heading', { name: noun + '汇总' }).waitFor();
+      assert.ok(await gallery.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth + 2), `${noun} at ${width}`);
+      await page.keyboard.press('Escape');
+      await gallery.waitFor({ state: 'hidden' });
+      assert.ok(await picker.evaluate(button => document.activeElement === button));
+    }
   }
   assert.ok(await page.locator('#catalog-current-kart').isVisible());
+  await page.locator('#course-picker').click();
+  await gallery.getByRole('button', { name: /^城镇 / }).click();
+  await gallery.getByRole('heading', { name: '城镇', exact: true }).waitFor();
+  await gallery.getByRole('searchbox', { name: '按名称或编号查找地图' }).fill('village_F01');
+  await gallery.locator('[data-resource-id="village_F01"] button').click();
+  assert.match(await page.locator('#catalog-course-spec').textContent(), /village_F01.*1 圈/);
+  await page.locator('#kart-picker').click();
+  await gallery.getByRole('button', { name: /^11代 V1 / }).click();
+  await gallery.getByRole('searchbox', { name: '按名称或编号查找车型' }).fill('1466');
+  await gallery.locator('[data-resource-id="1466"] button').click();
+  assert.match(await page.locator('#catalog-current-kart').textContent(), /游侠 V1.*1466/);
+  await page.goto(origin + '/web/#resources-tracks', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: /^城镇 / }).click();
+  await page.getByRole('heading', { name: '城镇', exact: true }).waitFor();
+  await page.getByRole('searchbox', { name: '按名称或编号查找地图' }).fill('village_F01');
+  await page.locator('#resources-content [data-resource-id="village_F01"] .resource-preview[data-loaded]').waitFor();
   await page.getByRole('link', { name: '总览', exact: true }).click();
-  await page.locator('.catalog').waitFor({ state: 'hidden' });
-  console.log('Browser deletion, persistent replay retention, and collapsed training selectors passed.');
+  await page.locator('.training-panel .catalog').waitFor({ state: 'hidden' });
+  console.log('Archive deletion and legacy backup passed. Three galleries fit four widths and return keyboard focus.');
 } finally {
   await browser?.close();
   await stopServer();
