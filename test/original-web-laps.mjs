@@ -14,7 +14,7 @@ const browserExecutable = process.env.PPKDC_BROWSER ?? join(
 );
 const port = Number(process.env.PPKDC_ORIGINAL_PORT ?? 8876);
 const origin = 'http://127.0.0.1:' + port;
-const output = resolve(process.argv[2] ?? join('runs', '_original-web', Date.now().toString()));
+const output = resolve(process.argv[2] ?? join('.runtime', 'test-fixtures', '_original-web', Date.now().toString()));
 const maximumWallMs = Number(process.env.PPKDC_ORIGINAL_TIMEOUT_MS ?? 900_000);
 const bundlePath = '/assets/index-DoW2rQpI.js';
 const source = await readFile(join('.runtime', 'KartSim-main', 'mirror', bundlePath.slice(1)), 'utf8');

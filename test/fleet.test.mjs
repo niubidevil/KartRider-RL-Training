@@ -10,7 +10,7 @@ import { trainingFleet } from '../web-sim/fleet.mjs';
 
 const token = 'local-test-worker-token-not-used-by-production';
 const names = ['policy.zip', 'policy.onnx', 'policy.json', 'evaluation.json', 'checkpoint.zip'];
-const sample = join('runs', 'acceptance-exact-continuous');
+const sample = join('.runtime', 'test-fixtures', 'acceptance-exact-continuous');
 
 test('a worker reconnects after controller restart and uploads an existing artifact only once', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ppkdc-fleet-test-'));
@@ -81,10 +81,13 @@ test('the worker process picks up a queued job and publishes its existing result
     assert.equal(registration.status, 200);
     const { name } = fleet.enqueue(id, { steps: 256, seed: 17, learningRate: 0.0003 });
     const cache = join(worker, '.runtime', 'remote-cache', name);
-    await Promise.all([mkdir(cache, { recursive: true }), mkdir(workerCode, { recursive: true })]);
+    const training = join(worker, 'training');
+    await Promise.all([mkdir(cache, { recursive: true }), mkdir(workerCode, { recursive: true }), mkdir(training, { recursive: true })]);
     await Promise.all([
-      ...['agent.mjs', 'jobs.mjs', 'race-catalog.mjs', 'race-catalog.json']
+      ...['agent.mjs', 'jobs.mjs', 'race-catalog.mjs', 'race-catalog.json', 'game-version.mjs',
+        'recording-format.mjs', 'resource-state.mjs', 'training-settings.mjs', 'vehicle-assets.json']
         .map(file => copyFile(join('web-sim', file), join(workerCode, file))),
+      copyFile(join('training', 'settings.json'), join(training, 'settings.json')),
       ...names.map(file => copyFile(join(sample, file), join(cache, file))),
     ]);
 

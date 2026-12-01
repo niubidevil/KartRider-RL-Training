@@ -29,7 +29,7 @@ def same(left, right):
 
 
 def check_checkpoint(first, second):
-    roots = [ROOT / "runs" / name for name in (first, second)]
+    roots = [ROOT / ".runtime" / "test-fixtures" / name for name in (first, second)]
     checkpoints = [PPO.load(path / "policy.zip", device="cpu") for path in roots]
     same(checkpoints[0].get_parameters(), checkpoints[1].get_parameters())
     states = []

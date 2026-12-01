@@ -47,11 +47,10 @@ const runtimeDist = join(root, 'web-sim', 'node_modules', 'onnxruntime-web', 'di
 const archiveIndex = JSON.parse(inflateSync(await readFile(join(mirror, '__p3553', 'archive-index'))));
 const trackIndex = archiveIndex.rho.find(entry => entry.name === archive);
 const trackFile = join(mirror, 'p3553', archive);
-const referenceKeys = join(root, '参考资料', '城镇高速-疾影迅-双圈-1分32秒320-按键.json');
 const stateDir = process.env.PPKDC_STATE_DIR ?? join(root, '.runtime', 'jobs');
 const personalFile = join(stateDir, 'preferences', 'personal-times.json');
 const jobs = trainingJobs(root, python, stateDir, runs);
-const records = raceRecords(runs, join(runs, '_imported-records'), referenceKeys);
+const records = raceRecords(runs, join(runs, '_imported-records'));
 const migrationHold = join(root, '.runtime', 'migration-hold');
 let exporting = false;
 let managingAssets = false;
@@ -269,7 +268,7 @@ const app = await createServer({
     cors: false,
     hmr: false,
     watch: { ignored: ['**/.runtime/**', '**/runs/**'] },
-    fs: { deny: ['.env*', '*.{crt,pem}', '**/.git/**', '**/参考资料/**', '**/runs/**'] },
+    fs: { deny: ['.env*', '*.{crt,pem}', '**/.git/**', '**/参考资料/**', '**/runs/**', '**/.runtime/test-fixtures/**'] },
   },
   plugins: [{
     name: 'ppkdc-selected-game-version',
@@ -390,7 +389,6 @@ const app = await createServer({
             return response.end(model);
           }
           if (request.method === 'GET' && path === '/api/personal-records') return reply(response, 200, personal);
-          if (request.method === 'GET' && path === '/api/reference/keys') return await sendFile(response, referenceKeys, 'application/json');
           if (request.method === 'GET' && ['/api/track/model', '/api/track/photo'].includes(path)) {
             const track = requireTrack(url.searchParams.get('track') ?? defaultSelection.track);
             const photo = path.endsWith('/photo');

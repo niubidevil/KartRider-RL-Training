@@ -14,7 +14,7 @@ const data = join(runs, 'sample');
 const episodes = join(data, 'records');
 const uploads = join(runs, '_imported-records');
 const state = join(scratch, 'jobs');
-const records = raceRecords(runs, uploads, join(scratch, 'reference.json'));
+const records = raceRecords(runs, uploads);
 try {
   await mkdir(episodes, { recursive: true });
   const selection = { track: 'village_R01', kart: 373, engineGrade: 5, laps: 2, gameRevision: pinnedGameRevision };

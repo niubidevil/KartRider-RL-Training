@@ -63,13 +63,13 @@ async function openConsole() {
   browser = await chromium.launch({ executablePath, headless: true, args: ['--disable-background-networking'] });
   const page = await browser.newPage();
   await page.route('**/api/live/client', route => route.fulfill({ json: { status: 'unavailable' } }));
-  await page.goto(origin + '/web/');
+  await page.goto(origin + '/web/#training-manual');
   return page;
 }
 
 try {
   const service = launch(launcher, ['web-sim/server.mjs'], {
-    env: { ...process.env, PPKDC_PORT: String(port), PPKDC_STATE_DIR: state,
+    env: { ...process.env, PPKDC_PORT: String(port), PPKDC_STATE_DIR: state, PPKDC_RUNS_DIR: join(dir, 'runs'),
       PPKDC_TUNING_DIR: join(dir, 'tuning'), PPKDC_WORKER_TOKEN: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });

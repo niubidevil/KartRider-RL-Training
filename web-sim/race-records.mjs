@@ -57,7 +57,7 @@ export function normalizeRaceRecord(input, stage = 'import') {
   };
 }
 
-export function raceRecords(runs, uploads, reference) {
+export function raceRecords(runs, uploads) {
   let importedResults;
   const finishCache = new Map();
   const marker = id => join(uploads, id + '.deleted');
@@ -81,7 +81,6 @@ export function raceRecords(runs, uploads, reference) {
       typeof row?.raceRecord === 'string' && evaluationName.test(row.raceRecord) ? row.raceRecord : null) : [];
   }
   async function record(id) {
-    if (id === 'reference') return normalizeRaceRecord(await read(reference), 'reference');
     if (!(local.test(id) || legacy.test(id) || imported.test(id)) || await deleted(id)) return null;
     const file = local.exec(id);
     if (file) return normalizeRaceRecord(await read(join(runs, file[1], 'records', file[2] + '.json')));

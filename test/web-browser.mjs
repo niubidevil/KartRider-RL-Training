@@ -24,7 +24,15 @@ const origin = 'http://127.0.0.1:' + port;
 const state = await mkdtemp(join(tmpdir(), 'ppkdc-browser-'));
 const jobs = join(state, 'jobs');
 const tuning = join(state, 'tuning');
-await Promise.all([mkdir(jobs), mkdir(tuning)]);
+const runs = join(state, 'runs');
+await Promise.all([mkdir(jobs), mkdir(tuning), mkdir(join(runs, 'evaluation-fixture'), { recursive: true })]);
+const speeds = Array.from({ length: 24 }, (_, index) => index + 137).filter(speed => ![142, 148, 152, 158].includes(speed));
+const evaluations = (timeMs, sectionMs) => speeds.map(cruise =>
+  ({ cruise, timeMs, outcome: 'finished', crashes: 0, segments: [[1, 0, sectionMs]] }));
+await writeFile(join(runs, 'evaluation-fixture', 'evaluation.json'), JSON.stringify({
+  steps: 512, config: { track: 'village_R01', kart: 373, policyMode: 'full' }, protocol: 'kart373-full-input-v1',
+  baseline: evaluations(200_000, 1000), candidate: evaluations(190_000, 1200),
+}));
 await writeFile(join(tuning, 'providers.json'), JSON.stringify([
   { id: 'fixture-provider', model: 'fixture-model', endpoint: 'http://127.0.0.1:1/v1/chat/completions' },
 ]));
@@ -39,7 +47,7 @@ await writeFile(join(jobs, task + '.log'), [
 ].map(event => JSON.stringify(event)).join('\n'));
 const child = spawn(process.execPath, ['web-sim/server.mjs'], {
   env: { ...process.env, PPKDC_PORT: String(port), PPKDC_STATE_DIR: jobs,
-    PPKDC_TUNING_DIR: tuning, PPKDC_WORKER_TOKEN: '' }, windowsHide: true,
+    PPKDC_RUNS_DIR: runs, PPKDC_TUNING_DIR: tuning, PPKDC_WORKER_TOKEN: '' }, windowsHide: true,
   stdio: ['ignore', 'pipe', 'inherit'],
 });
 const lines = createInterface({ input: child.stdout });
