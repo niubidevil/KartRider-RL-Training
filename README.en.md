@@ -91,4 +91,6 @@ When reporting a driving or replay issue, include the track and kart IDs, model 
 
 The current version of the original software and its documentation is source-available under **PolyForm Noncommercial 1.0.0**. The license permits noncommercial uses such as personal study and hobby experiments. Commercial use requires separate permission from the rights holders. When distributing the software, include the terms or their URL and retain any required notices. [Full license](./LICENSE)
 
-Versions previously published under MIT retain their accompanying terms through commit `b84c7f8`. KartSim, third-party dependencies, game assets, and trademarks remain subject to their respective rights holders’ terms. [Historical MIT license](https://github.com/niubidevil/KartRider-RL-Training/blob/b84c7f89cbc9a322836f2151eb620e0b4547a797/LICENSE) · [Third-party notices](./THIRD_PARTY_NOTICES.md)
+For the `b84c7f8` software under noncommercial terms, download the release tagged `b84c7f8-noncommercial`. Its program code is identical to the original. The license and accompanying documentation have been updated. Copies distributed under MIT retain their MIT grant. [Noncommercial reissue](https://github.com/niubidevil/KartRider-RL-Training/releases/tag/b84c7f8-noncommercial)
+
+KartSim, third-party dependencies, game assets, and trademarks remain subject to their respective rights holders’ terms. [Third-party notices](./THIRD_PARTY_NOTICES.md)

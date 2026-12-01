@@ -95,4 +95,6 @@ KartRider 强化训练是一个非官方的《跑跑卡丁车》AI 驾驶训练�
 
 当前版本的原创软件与配套文档公开源码，采用 **PolyForm Noncommercial 1.0.0**。可以按许可证规定用于个人学习、业余实验等非商业目的。商用须事先向权利人取得单独授权。分发时请附上许可条款或条款网址，并保留要求的声明。[许可证全文](./LICENSE)
 
-此前按 MIT 发布的版本继续适用其随附条款，最后一个这样的提交是 `b84c7f8`。KartSim、第三方依赖、游戏素材与商标的权利由各自权利人保留。[历史 MIT 许可证](https://github.com/niubidevil/KartRider-RL-Training/blob/b84c7f89cbc9a322836f2151eb620e0b4547a797/LICENSE) · [第三方说明](./THIRD_PARTY_NOTICES.md)
+需要 `b84c7f8` 这版程序时，可以下载标签为 `b84c7f8-noncommercial` 的非商业再发行版。它包含相同的程序代码，更新了许可证和说明文档。原先按 MIT 发布的副本继续适用 MIT 条款。[非商业再发行版](https://github.com/niubidevil/KartRider-RL-Training/releases/tag/b84c7f8-noncommercial)
+
+KartSim、第三方依赖、游戏素材与商标的权利由各自权利人保留。[第三方说明](./THIRD_PARTY_NOTICES.md)
