@@ -25,6 +25,8 @@ PREVIOUS_CATALOG_PROTOCOL = "e7ca57cc6bb1f37f8451ae594a785e4a7cecaeef39af4dddfb3
 PREVIOUS_EXTENDED_PROTOCOL = "5784e7e77eaf03856fcc7591cb7f1869f7d673aa217350c15c734c8e5ab1324e"
 PREVIOUS_TIMED_PRACTICE_PROTOCOL = "293b2fb475d0a278a710e4e08b71f75fa1609d407757bf943ce9ecc7c61165bc"
 BEFORE_CONSOLE_REFACTOR = "09cb2e5ce7eb1c83f772a4fbc5a09c41cf28eda60234bd90a834c0980a476205"
+BEFORE_RACE_BUDGET = "a99f5c80f66af4ddee75f846227035d9345095bcdc5bbd0be49eeb468d2317d7"
+BEFORE_RACE_BUDGET_LF = "bd787fdd25b78f1e7c5beaf580099eb7e05ffad2197e1b2fe83196508de781fb"
 SHARED_FORMAT = "ppkdc-model-v1"
 
 
@@ -120,7 +122,7 @@ def restore_checkpoint(path, vector_env, environment):
         compatible = metadata["runtime"] == current
         if any(metadata["runtime"] == {**current, "protocol": protocol}
                for protocol in (PREVIOUS_CATALOG_PROTOCOL, PREVIOUS_EXTENDED_PROTOCOL, PREVIOUS_TIMED_PRACTICE_PROTOCOL,
-                                BEFORE_CONSOLE_REFACTOR)):
+                                BEFORE_CONSOLE_REFACTOR, BEFORE_RACE_BUDGET, BEFORE_RACE_BUDGET_LF)):
             # Previously selectable courses retain their route. Replay verifies the stored state.
             config = metadata["config"]
             compatible = (config.get("track", DEFAULT_TRACK), config.get("kart", DEFAULT_KART),

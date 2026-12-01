@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
+
+const area = await mkdtemp(join('.runtime', 'race-budget-'));
+const port = Number(process.env.PPKDC_RACE_BUDGET_TEST_PORT ?? 8958);
+const origin = 'http://127.0.0.1:' + port;
+const runs = resolve(area, 'runs');
+const state = resolve(area, 'jobs');
+const server = spawn(process.execPath, ['web-sim/server.mjs'], { env: { ...process.env, PPKDC_PORT: String(port),
+  PPKDC_RUNS_DIR: runs, PPKDC_STATE_DIR: state, PPKDC_TUNING_DIR: resolve(area, 'tuning'), PPKDC_ENABLE_LAN_WORKERS: '0' },
+windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
+const settings = { nSteps: 64, batchSize: 32, nEpochs: 1, fullTicks: 16, timeoutSeconds: 16, stallSeconds: 1, stallDistance: 50 };
+const params = { seed: 17, learningRate: 0.0003, settings };
+let active;
+
+async function api(path, data, expected = 200) {
+  const response = await fetch(origin + path, data === undefined ? {} : {
+    method: 'POST', headers: { 'Content-Type': 'application/json', origin }, body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  assert.equal(response.status, expected, JSON.stringify(result));
+  return result;
+}
+
+async function waitFor(name, predicate) {
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    const job = (await api('/api/status')).jobs.find(job => job.name === name);
+    if (job?.status === 'failed') assert.fail(job.error);
+    if (job && predicate(job)) return job;
+    await setTimeout(120);
+  }
+  assert.fail('Job did not reach the requested state: ' + name);
+}
+
+async function transfer(name) {
+  const pack = await fetch(origin + '/api/models/' + name);
+  assert.equal(pack.status, 200);
+  const sent = await fetch(origin + '/api/models', { method: 'POST',
+    headers: { 'Content-Type': 'application/zip', origin }, body: await pack.arrayBuffer() });
+  assert.equal(sent.status, 201, sent.ok ? '' : await sent.text());
+  return sent.json();
+}
+
+try {
+  await Promise.race([once(server.stdout, 'data'), once(server, 'exit').then(() => assert.fail('Server did not start.'))]);
+  const { name } = await api('/api/training', { ...params, targetRaces: 2, steps: 64, settings: { ...settings, batchSize: 128 }, customParameters: {
+    format: 'ppkdc-training-parameters-v1', parameters: { crashPenalty: { min: 0, max: 10, value: 4 },
+      batchSize: { min: 16, max: 64, value: 32 } },
+  } }, 202);
+  active = name;
+  const result = await waitFor(name, job => job.status === 'complete');
+  assert.equal(result.stopReason, 'target');
+  assert.equal(result.settings.crashPenalty, 4);
+  assert.ok(result.completedRaces >= 2);
+  assert.equal(result.sealedRaces, result.completedRaces);
+  const list = await api('/api/records?run=' + name);
+  assert.equal(list.rows.filter(row => row.stage === 'training').length, result.completedRaces);
+  assert.equal(list.rows.filter(row => row.stage === 'evaluation').length, 3);
+  console.log('Manual target 2 ended with', result.completedRaces, 'training races and', result.progress, 'steps.');
+  const manual = await transfer(name);
+  assert.equal(manual.completedRaces, result.completedRaces);
+  assert.match((await api('/api/training/' + manual.name + '/resume', { appendRaces: 1 }, 400)).error, /步数上限/);
+  await api('/api/training/' + manual.name + '/resume', { appendRaces: 1, appendSteps: 128 }, 202);
+  active = manual.name;
+  const extended = await waitFor(manual.name, job => job.status === 'complete');
+  assert.equal(extended.targetRaces, result.completedRaces + 1);
+  assert.ok(extended.completedRaces > result.completedRaces);
+  console.log('Manual import appended', extended.completedRaces - result.completedRaces, 'training races.');
+
+  const fixed = (await api('/api/training', { ...params, checkpointRaces: 3 }, 202)).name;
+  active = fixed;
+  await waitFor(fixed, job => job.status === 'running' && job.sealedRaces >= 3);
+  const log = (await readFile(join(state, fixed + '.log'), 'utf8')).split('\n').flatMap(line => {
+    try { return [JSON.parse(line)]; } catch { return []; }
+  }).filter(event => event.event === 'update');
+  for (const [index, update] of log.entries()) {
+    assert.equal(update.sealed, Math.floor(update.completedRaces / 3) > Math.floor((log[index - 1]?.completedRaces ?? 0) / 3));
+  }
+  await api('/api/training/' + fixed + '/pause', {}, 202);
+  const paused = await waitFor(fixed, job => job.status === 'paused');
+  assert.equal(paused.completedRaces, paused.sealedRaces);
+  const restored = await transfer(fixed);
+  assert.equal(restored.checkpointRaces, 3);
+  assert.equal(restored.completedRaces, paused.completedRaces);
+  await api('/api/training/' + restored.name + '/resume', {}, 202);
+  active = restored.name;
+  await waitFor(restored.name, job => job.completedRaces > paused.completedRaces);
+  await api('/api/training/' + restored.name + '/pause', {}, 202);
+  const continued = await waitFor(restored.name, job => job.status === 'paused');
+  assert.ok(continued.sealedRaces > paused.sealedRaces);
+  active = undefined;
+  console.log('Automatic archive resumed from', paused.sealedRaces, 'races to', continued.sealedRaces, 'races.');
+} finally {
+  if (active) await writeFile(join(runs, active, 'pause.request'), '').catch(() => {});
+  if (server.exitCode === null && !server.signalCode) {
+    const stopped = once(server, 'exit');
+    server.kill();
+    await stopped;
+  }
+}

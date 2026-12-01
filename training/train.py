@@ -140,6 +140,7 @@ def make_model(args, vector_env, settings, environment):
         "trainingCruises": settings['trainingCruises'], "settings": settings, "settingsVersion": 1,
         "evaluationCruises": QUALIFICATION_CRUISES if args.qualification else EVALUATION_CRUISES,
         "startSteps": model.num_timesteps, "targetSteps": model.num_timesteps + args.steps,
+        "targetRaces": args.target_races, "checkpointRaces": args.checkpoint_races, "completedRaces": 0,
         "learningRateChanges": [], "policyMode": args.policy_mode,
         "track": args.track, "kart": args.kart,
     }
@@ -208,10 +209,12 @@ def execute(args):
     kart = saved.get("kart", DEFAULT_KART) if saved is not None else args.kart
     settings = validated(saved.get('settings') if saved is not None else args.settings)
     rollout = settings['nSteps']
-    if args.checkpoint_interval and args.checkpoint_interval % rollout:
+    fixed_steps = saved.get('fixedInterval', args.checkpoint_interval) if saved is not None else args.checkpoint_interval
+    fixed_races = saved.get('checkpointRaces', 0) if saved is not None else args.checkpoint_races
+    if fixed_steps and fixed_steps % rollout:
         raise ValueError('Checkpoint interval must be a multiple of the rollout size.')
-    interval = args.checkpoint_interval or rollout
-    fixed = args.checkpoint_interval > 0
+    interval = fixed_steps or rollout
+    fixed = bool(fixed_steps or fixed_races)
     records_dir = args.output / 'records'
     records_dir.mkdir(exist_ok=True)
     environment = KartSimEnvironment(mode=mode, track=track, kart=kart, settings=settings, capture=True)
@@ -233,6 +236,10 @@ def execute(args):
             if target != config['targetSteps']:
                 config.setdefault('budgetChanges', []).append({'step': model.num_timesteps, 'from': config['targetSteps'], 'to': target})
                 config['targetSteps'] = target
+            if args.total_training_races is not None:
+                if not config.get('targetRaces') or args.total_training_races < config['targetRaces']:
+                    raise ValueError('Additional races require an existing race budget.')
+                config['targetRaces'] = args.total_training_races
             if args.learning_rate is not None and args.learning_rate != config["learningRate"]:
                 config["learningRateChanges"].append({
                     "step": model.num_timesteps, "from": config["learningRate"], "to": args.learning_rate,
@@ -243,22 +250,28 @@ def execute(args):
         else:
             environment.read_identity()
             model, config = make_model(args, vector_env, settings, environment)
-        config['fixedInterval'] = args.checkpoint_interval
+        config['fixedInterval'] = fixed_steps
+        completed_races = config.setdefault('completedRaces', 0)
+        target_races = config.get('targetRaces', 0)
         config.setdefault('gameRevision', GAME_REVISION)
         config.update(laps=environment.lap_target, raceMode=environment.race_mode,
                       trackHash=environment.track_hash, kartHash=environment.kart_hash)
         if model.n_steps != rollout:
             raise ValueError("This policy uses an incompatible rollout size.")
-        emit("start", steps=model.num_timesteps, startSteps=config["startSteps"], targetSteps=config["targetSteps"])
+        emit("start", steps=model.num_timesteps, startSteps=config["startSteps"], targetSteps=config["targetSteps"],
+             completedRaces=completed_races)
         update_started = perf_counter()
         spent = config.get('updateSeconds', 0)
         stop = config.get('stopReason')
         attempt = uuid4().hex[:8]
-        while fixed or model.num_timesteps < config["targetSteps"]:
+        while fixed or (model.num_timesteps < config["targetSteps"] and (not target_races or completed_races < target_races)):
             if stop:
                 break
             progress = Progress(records_dir, environment, attempt)
             model.learn(rollout, callback=progress, reset_num_timesteps=False)
+            previous_races = completed_races
+            completed_races += len(progress.episodes)
+            config['completedRaces'] = completed_races
             periodic = settings['evaluationInterval']
             if periodic and (model.num_timesteps - config['startSteps']) % periodic == 0:
                 probe = KartSimEnvironment(mode=mode, track=track, kart=kart, settings=settings)
@@ -269,11 +282,15 @@ def execute(args):
                 finally:
                     probe.close()
                 best = config.get('bestPeriodic')
-                good = result['outcome'] == 'finished' and (best is None or result['crashes'] < best['crashes'] or
-                       (result['crashes'] == best['crashes'] and result['timeMs'] < best['timeMs'] - settings['minImprovementMs']))
-                if good:
+                improved = result['outcome'] == 'finished' and (best is None or result['timeMs'] < best['timeMs'])
+                reference = config.get('periodicImprovementMs', best['timeMs'] if best else None)
+                significant = improved and (reference is None or reference - result['timeMs'] >= settings['minImprovementMs'])
+                if improved:
                     config['bestPeriodic'] = {key: result[key] for key in ('timeMs', 'crashes')}
-                config['withoutImprovement'] = 0 if good else config.get('withoutImprovement', 0) + 1
+                    config.setdefault('periodicImprovementMs', reference)
+                if significant:
+                    config['periodicImprovementMs'] = result['timeMs']
+                config['withoutImprovement'] = 0 if significant else config.get('withoutImprovement', 0) + 1
                 emit('periodic', steps=model.num_timesteps, outcome=result['outcome'], timeMs=result['timeMs'],
                      crashes=result['crashes'], withoutImprovement=config['withoutImprovement'])
                 if settings['earlyPatience'] and config['withoutImprovement'] >= settings['earlyPatience']:
@@ -284,7 +301,9 @@ def execute(args):
             if stop:
                 config['stopReason'] = stop
             pause = pause_marker.exists() or (args.pause_at is not None and model.num_timesteps >= args.pause_at)
-            sealed = stop or pause or (model.num_timesteps - config['startSteps']) % interval == 0
+            race_save = fixed_races and previous_races // fixed_races < completed_races // fixed_races
+            step_save = not fixed_races and (model.num_timesteps - config['startSteps']) % interval == 0
+            sealed = stop or pause or race_save or step_save
             if sealed:
                 save_checkpoint(checkpoint, model, environment, config)
             for episode in progress.episodes:
@@ -293,14 +312,14 @@ def execute(args):
             emit("update", steps=model.num_timesteps, learningRate=config["learningRate"],
                  approximateKl=float(model.logger.name_to_value["train/approx_kl"]),
                  stepsPerSecond=rollout / max(update_finished - update_started, 0.001),
-                 sessionSeconds=update_finished - session_started, sealed=bool(sealed))
+                 sessionSeconds=update_finished - session_started, sealed=bool(sealed), completedRaces=completed_races)
             update_started = update_finished
             if pause:
                 pause_marker.unlink(missing_ok=True)
                 emit("paused", steps=model.num_timesteps, raceTime=environment.state["timeMs"],
-                     distance=environment.state["distance"])
+                     distance=environment.state["distance"], completedRaces=completed_races)
                 return
-        emit("evaluating", steps=model.num_timesteps)
+        emit("evaluating", steps=model.num_timesteps, completedRaces=completed_races)
         with tempfile.TemporaryDirectory(dir=args.output) as temporary:
             candidate = Path(temporary) / "policy.zip"
             model.save(candidate)
@@ -336,7 +355,8 @@ def execute(args):
             "candidate": candidates,
         }
         save_json(args.output / 'evaluation.json', report)
-        emit("complete", steps=model.num_timesteps, reason=stop or 'target')
+        reason = stop or ('step-budget' if target_races and completed_races < target_races else 'target')
+        emit("complete", steps=model.num_timesteps, reason=reason, completedRaces=completed_races)
     finally:
         vector_env.close()
 
@@ -357,10 +377,19 @@ def main():
     parser.add_argument('--append-steps', type=int, default=0)
     parser.add_argument('--total-training-steps', type=int)
     parser.add_argument('--checkpoint-interval', type=int, default=0)
+    parser.add_argument('--target-races', type=int, default=0)
+    parser.add_argument('--checkpoint-races', type=int, default=0)
+    parser.add_argument('--total-training-races', type=int)
     start_mode = parser.add_mutually_exclusive_group()
     start_mode.add_argument("--resume", type=Path)
     start_mode.add_argument("--continue-session", action="store_true")
     args = parser.parse_args()
+    race_options = (args.target_races, args.checkpoint_races, args.total_training_races or 0)
+    if not 0 <= args.checkpoint_interval <= 1_000_000 or not all(0 <= value <= 100_000 for value in race_options) or (
+            sum(bool(value) for value in (args.target_races, args.checkpoint_races, args.checkpoint_interval)) > 1
+            or (args.target_races or args.checkpoint_races) and args.continue_session
+            or args.total_training_races is not None and (not args.continue_session or args.total_training_races < 1)):
+        parser.error('Invalid training race budget or checkpoint interval.')
     args.settings = validated(args.settings)
     rollout = args.settings['nSteps']
     if not args.continue_session and (args.steps < rollout or args.steps % rollout or args.steps > args.settings['groupStepBudget']):

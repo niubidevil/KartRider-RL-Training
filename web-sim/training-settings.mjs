@@ -2,6 +2,34 @@ import schema from '../training/settings.json' with { type: 'json' };
 
 export { schema };
 export const defaults = Object.fromEntries(Object.entries(schema).map(([key, rule]) => [key, rule.default]));
+export const customFormat = 'ppkdc-training-parameters-v1';
+export const customSchema = Object.fromEntries([
+  ...Object.entries(schema).filter(([key]) => !['speedTicks', 'trainingCruises'].includes(key)),
+  ['learningRate', { label: '学习率', default: 0.0003, min: 0.000001, max: 0.01, step: 0.000001, launch: true }],
+  ['seed', { label: '随机种子', default: 17, min: 0, max: 4294967295, launch: true }],
+  ['cores', { label: 'CPU 核心上限', default: 1, min: 1, max: 8, launch: true }],
+]);
+
+export function validateCustomParameters(profile) {
+  if (profile?.format !== customFormat || !profile.parameters || typeof profile.parameters !== 'object' ||
+      Array.isArray(profile.parameters) || !Object.keys(profile.parameters).length ||
+      Object.keys(profile).some(key => key !== 'format' && key !== 'parameters')) {
+    throw new TypeError('参数文件需要格式 ' + customFormat + ' 和至少一个参数。');
+  }
+  const settings = {};
+  const launch = {};
+  for (const [key, entry] of Object.entries(profile.parameters)) {
+    const rule = Object.hasOwn(customSchema, key) && customSchema[key];
+    if (!rule || !entry || typeof entry !== 'object' || Array.isArray(entry)) throw new TypeError('不支持的参数 · ' + key);
+    const { value, min, max } = entry;
+    const valid = typeof rule.default === 'boolean' ? typeof value === 'boolean' && Object.keys(entry).length === 1 :
+      [min, max, value].every(n => Number.isFinite(n) && (rule.step || Number.isInteger(n))) &&
+      rule.min <= min && min <= value && value <= max && max <= rule.max && Object.keys(entry).length === 3;
+    if (!valid) throw new TypeError(rule.label + '的范围或数值无效。');
+    (rule.launch ? launch : settings)[key] = value;
+  }
+  return { settings, launch };
+}
 
 export function validateSettings(overrides = {}) {
   if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) throw new TypeError('训练参数格式无效。');

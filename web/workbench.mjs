@@ -199,6 +199,7 @@ export function initializeWorkbench(onSelect, onPause) {
     table.hidden = !visible.length;
     const models = visible.map(job => ({ job, stats: summarizeEpisodes(job.episodes ?? []), evaluation: evaluations?.get(job.name) }));
     const key = JSON.stringify(models.map(({ job, stats, evaluation }) => [job.name, job.status, job.progress, job.steps,
+      job.targetRaces, job.completedRaces, job.sealedRaces,
       job.stepsPerSecond, job.episodes.at(-1), stats, evaluation?.candidateSummary.fastestMs, evaluation?.hasKeys, job.name === selected]));
     if (key === taskKey) return;
     taskKey = key;
@@ -218,10 +219,14 @@ export function initializeWorkbench(onSelect, onPause) {
       phase.append(state);
       if (Number.isFinite(job.stepsPerSecond)) phase.append(element('small', job.stepsPerSecond.toFixed(1) + ' 步/秒'));
       const meter = element('progress');
-      meter.max = Math.max(1, job.steps);
-      meter.value = job.progress;
+      meter.max = Math.max(1, job.targetRaces || job.steps);
+      meter.value = job.targetRaces ? job.completedRaces : job.progress;
       meter.setAttribute('aria-label', job.name + ' 的封存进度');
-      phase.append(element('small', `${stepCount(job.progress)} / ${stepCount(job.steps)}`), meter);
+      if (job.checkpointRaces || job.targetRaces) {
+        phase.append(element('small', stepCount(job.completedRaces) + (job.targetRaces ? ' / ' + stepCount(job.targetRaces) : '') +
+          ' 局 · 已存 ' + stepCount(job.sealedRaces) + ' 局'));
+      } else phase.append(element('small', `${stepCount(job.progress)} / ${stepCount(job.steps)}`));
+      if (!job.checkpointRaces && !job.fixedInterval) phase.append(meter);
       const best = row.insertCell();
       best.append(element('span', clock(stats.best ?? evaluation?.candidateSummary.fastestMs)));
       if (stats.best === null && Number.isFinite(evaluation?.candidateSummary.fastestMs)) best.append(element('small', '完整赛程评估'));

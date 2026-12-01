@@ -257,7 +257,8 @@ try {
     await visit('training-manual');
     const selection = { track: 'china_R11', kart: 1466 };
     const query = '?' + new URLSearchParams(selection);
-    await page.locator('#training [name=steps]').fill('256');
+    await page.locator('#budget-unit').selectOption('steps');
+    await page.locator('#training [name=steps]').evaluate(input => { input.value = '256'; input.dispatchEvent(new Event('input')); });
     const response = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/training'));
     await page.getByRole('button', { name: '派发后台训练' }).click();
     const accepted = await response;

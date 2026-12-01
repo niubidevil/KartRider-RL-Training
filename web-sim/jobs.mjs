@@ -6,7 +6,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { defaultSelection, requireSelection, sameSelection, selectionOf } from './race-catalog.mjs';
-import { contract, defaults, validateSettings } from './training-settings.mjs';
+import { contract, defaults, validateCustomParameters, validateSettings } from './training-settings.mjs';
 import { gameRevision } from './game-version.mjs';
 import { pinnedGameRevision } from './recording-format.mjs';
 
@@ -14,6 +14,7 @@ export const validRunName = name => typeof name === 'string' && /^[a-z0-9][a-z0-
 export const sameModelId = (left, right) => validRunName(left) && validRunName(right) &&
   left.toLowerCase() === right.toLowerCase();
 const validRate = rate => Number.isFinite(rate) && rate >= 0.000001 && rate <= 0.01;
+const raceCount = count => Number.isInteger(count) && count >= 0 && count <= 100_000;
 const modelFiles = new Set(['checkpoint.zip', 'policy.zip', 'policy.json', 'policy.onnx']);
 
 function writeJson(path, data) {
@@ -72,8 +73,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     const metrics = latest.findLast(event => event.event === 'update');
     const start = latest.findLast(event => event.event === 'start');
     const earlierStart = events.findLast(event => event.event === 'start');
-    const sealedSteps = Math.max(start?.steps ?? 0, events.findLast(event => event.event === 'paused' ||
-      (event.event === 'update' && event.sealed !== false))?.steps ?? 0);
+    const sealedEvent = events.findLast(event => event.event === 'paused' || (event.event === 'update' && event.sealed !== false));
+    const sealedSteps = Math.max(start?.steps ?? 0, sealedEvent?.steps ?? 0);
     let episodes = [];
     let updates = [];
     for (const event of events) {
@@ -104,9 +105,10 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     }
     return {
       ...job, ...selectionOf(job),
-      progress: Math.min(job.fixedInterval ? Infinity : job.steps,
+      progress: Math.min(job.fixedInterval || job.checkpointRaces ? Infinity : job.steps,
         Math.max(0, (update?.steps ?? start?.steps ?? sealedSteps) - (earlierStart?.startSteps ?? 0))),
-      sealedSteps,
+      sealedSteps, completedRaces: update?.completedRaces ?? start?.completedRaces ?? sealedEvent?.completedRaces ?? episodes.length,
+      sealedRaces: Math.max(start?.completedRaces ?? 0, sealedEvent?.completedRaces ?? 0),
       status: phase, recoverable: existsSync(join(runDirectory(job.name), 'checkpoint.zip')),
       versionReady: currentVersion(job), queueProblem,
       stepsPerSecond: metrics?.stepsPerSecond, sessionSeconds: metrics?.sessionSeconds,
@@ -145,10 +147,13 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     if (job.fixedInterval) args.push('--checkpoint-interval', String(job.fixedInterval));
     if (continued) {
       args.push('--continue-session', '--total-training-steps', String(job.steps));
+      if (job.targetRaces) args.push('--total-training-races', String(job.targetRaces));
       const oldPause = join(directory, 'pause.request');
       if (existsSync(oldPause)) unlinkSync(oldPause);
     } else {
       args.push('--steps', String(job.steps), '--seed', String(job.seed), '--policy-mode', job.policyMode ?? 'speed');
+      if (job.targetRaces) args.push('--target-races', String(job.targetRaces));
+      if (job.checkpointRaces) args.push('--checkpoint-races', String(job.checkpointRaces));
       args.push('--track', job.track, '--kart', String(job.kart));
       if (job.settings) args.push('--settings', JSON.stringify(job.settings));
       if (job.resume) args.push('--resume', join(runDirectory(job.resume), 'policy.zip'));
@@ -178,10 +183,11 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       const selection = requireSelection(c);
       const settings = validateSettings(c.settings);
       const job = { name, ...selection, steps: c.targetSteps - c.startSteps, learningRate: c.learningRate,
-        seed: c.seed, policyMode: c.policyMode, settings, fixedInterval: c.fixedInterval ?? 0, cores: 1, imported: true };
+        seed: c.seed, policyMode: c.policyMode, settings, fixedInterval: c.fixedInterval ?? 0,
+        targetRaces: c.targetRaces ?? 0, checkpointRaces: c.checkpointRaces ?? 0, cores: 1, imported: true };
       const log = [
-        { event: 'start', steps: metadata.steps, startSteps: c.startSteps, targetSteps: c.targetSteps },
-        { event: 'paused', steps: metadata.steps },
+        { event: 'start', steps: metadata.steps, startSteps: c.startSteps, targetSteps: c.targetSteps, completedRaces: c.completedRaces ?? 0 },
+        { event: 'paused', steps: metadata.steps, completedRaces: c.completedRaces ?? 0 },
       ].map(row => JSON.stringify(row) + '\n').join('');
       const logPath = join(stateDir, name + '.log');
       writeFileSync(logPath, log, { flag: 'wx' });
@@ -191,7 +197,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
         unlinkSync(logPath);
         throw error;
       }
-      return { name, ...selection, steps: metadata.steps, fixedInterval: job.fixedInterval };
+      return { name, ...selection, steps: metadata.steps, fixedInterval: job.fixedInterval, checkpointRaces: job.checkpointRaces,
+        targetRaces: job.targetRaces, completedRaces: c.completedRaces ?? 0 };
     },
     advance() {
       const all = list();
@@ -207,15 +214,26 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       return existsSync(path) ? path : null;
     },
     start(values, requestedName) {
-      const { steps, seed, learningRate, resume = '', cores = 1, qualification = false, policyMode = 'full', fixedInterval = 0 } = values;
-      const settings = validateSettings(values.settings);
+      const custom = values.customParameters === undefined ? null : validateCustomParameters(values.customParameters);
+      const { seed, learningRate, resume = '', cores = 1, qualification = false, policyMode = 'full',
+        fixedInterval = 0, targetRaces = 0, checkpointRaces = 0 } = { ...values, ...custom?.launch };
+      if (custom && (fixedInterval || checkpointRaces)) throw new TypeError('自定义模式仅用于手动调参。');
+      if (custom && values.seeds?.length) throw new TypeError('自定义参数只使用一个种子。');
+      const base = values.settings === undefined ? {} : values.settings;
+      if (!base || typeof base !== 'object' || Array.isArray(base)) throw new TypeError('训练参数格式无效。');
+      const settings = validateSettings({ ...base, ...custom?.settings });
       const seeds = values.seeds?.length ? values.seeds : [seed];
       if (!Array.isArray(seeds) || !seeds.length || seeds.length > 8 || new Set(seeds).size !== seeds.length ||
           !seeds.every(value => Number.isInteger(value) && value >= 0 && value < 2 ** 32)) throw new TypeError('请输入 1 至 8 个不同的随机种子。');
       if (!Number.isInteger(fixedInterval) || fixedInterval < 0 || fixedInterval > 1_000_000 ||
-          fixedInterval % settings.nSteps || (fixedInterval && seeds.length > 1)) {
+          fixedInterval % settings.nSteps || ((fixedInterval || checkpointRaces) && seeds.length > 1)) {
         throw new TypeError('固参训练只使用一个种子，保存间隔须为采样步数的整数倍。');
       }
+      if (!raceCount(targetRaces) || !raceCount(checkpointRaces) || [targetRaces, checkpointRaces, fixedInterval].filter(Boolean).length > 1) {
+        throw new TypeError('请选择一种训练量或保存间隔，局数须为 1 至 100000 的整数。');
+      }
+      const limit = Math.floor(Math.min(1_000_000, settings.groupStepBudget / seeds.length) / settings.nSteps) * settings.nSteps;
+      const steps = values.steps ?? (targetRaces ? limit : checkpointRaces ? settings.nSteps : undefined);
       if (!Number.isInteger(steps) || steps < settings.nSteps || steps > 1_000_000 || steps % settings.nSteps ||
           steps * seeds.length > settings.groupStepBudget ||
           !Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32 || !validRate(learningRate) ||
@@ -242,7 +260,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       idle();
       if (list().some(job => job.queued && currentVersion(job))) throw conflict('已有多种子任务待执行。');
       const name = requestedName ?? new Date().toISOString().replace(/[-:.TZ]/g, '') + '-' + randomUUID().slice(0, 8);
-      const job = { name, ...selection, steps, seed: seeds[0], learningRate, resume, cores, qualification, policyMode, settings, fixedInterval };
+      const job = { name, ...selection, steps, seed: seeds[0], learningRate, resume, cores, qualification, policyMode, settings, fixedInterval,
+        targetRaces, checkpointRaces };
       if (seeds.length > 1) {
         job.group = name;
         const staged = [];
@@ -299,7 +318,15 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       const learningRate = values.learningRate ?? job.learningRate;
       if (!validRate(learningRate)) throw new TypeError('学习率超出支持范围。');
       const extra = values.appendSteps ?? 0;
-      if (job.fixedInterval && (extra || learningRate !== job.learningRate)) {
+      const extraRaces = values.appendRaces ?? 0;
+      const targetRaces = extraRaces ? Math.max(job.targetRaces ?? 0, current.sealedRaces) + extraRaces : job.targetRaces ?? 0;
+      if (!raceCount(extraRaces) || extraRaces && (!job.targetRaces || !raceCount(targetRaces))) {
+        throw new TypeError('只有按局手动任务可追加训练局数。');
+      }
+      if (extraRaces && current.progress >= job.steps && !extra) {
+        throw new TypeError('已达到步数上限，请同时追加训练步数。');
+      }
+      if ((job.fixedInterval || job.checkpointRaces) && (extra || learningRate !== job.learningRate)) {
         throw new TypeError('固参任务使用原学习率和保存间隔，请直接恢复。');
       }
       const groupSteps = job.group ? list().filter(other => other.group === job.group).reduce((sum, other) => sum + other.steps, 0) : job.steps;
@@ -307,7 +334,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
           groupSteps + extra > (job.settings?.groupStepBudget ?? defaults.groupStepBudget)) {
         throw new TypeError('追加步数须与采样步数对齐，且不能超过总预算。');
       }
-      return launch({ ...job, steps: job.steps + extra, learningRate }, true);
+      return launch({ ...job, steps: job.steps + extra, targetRaces, learningRate }, true);
     },
   };
 }

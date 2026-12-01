@@ -570,6 +570,12 @@ const app = await createServer({
               if (!training && payload.workerId && !sameSelection(payload, defaultSelection)) {
                 throw new TypeError('多图车训练仅在本机可用。');
               }
+              if (!training && payload.workerId && (payload.targetRaces || payload.checkpointRaces)) {
+                throw new TypeError('按局训练目前使用本机训练槽。');
+              }
+              if (!training && payload.workerId && payload.customParameters !== undefined) {
+                throw new TypeError('自定义模式目前使用本机训练槽。');
+              }
               return reply(response, 202, training ? jobs.update(training[1], training[2], payload)
                 : payload.workerId ? fleet.enqueue(payload.workerId, payload) : jobs.start(payload));
             }

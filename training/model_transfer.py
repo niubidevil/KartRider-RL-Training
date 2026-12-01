@@ -68,10 +68,16 @@ def inspect_model(path):
     settings = config["settings"] = validated(config.get("settings"))
     steps, target, initial = state["steps"], config["targetSteps"], config["startSteps"]
     fixed = config.get("fixedInterval", 0)
-    if not all(type(value) is int and 0 <= value <= 2**53 - 1 for value in (steps, target, initial, fixed, state["updates"])):
+    race_target = config.get("targetRaces", 0)
+    race_interval = config.get("checkpointRaces", 0)
+    race_count = config.get("completedRaces", 0)
+    if not all(type(value) is int and 0 <= value <= 2**53 - 1 for value in
+               (steps, target, initial, fixed, state["updates"], race_target, race_interval, race_count)):
         raise ValueError("Invalid training counters.")
     if steps < initial or target <= initial or fixed > 1_000_000 or fixed % settings["nSteps"] or (
-            not fixed and (steps > target or target - initial > settings["groupStepBudget"])):
+            not (fixed or race_interval) and (steps > target or target - initial > settings["groupStepBudget"])) or (
+            race_target > 100_000 or race_interval > 100_000 or race_count > steps - initial or
+            sum(bool(value) for value in (fixed, race_target, race_interval)) > 1):
         raise ValueError("Invalid training budget.")
     if not 0.000001 <= config["learningRate"] <= 0.01 or not 0 <= config["seed"] < 2**32:
         raise ValueError("Invalid training parameters.")

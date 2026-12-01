@@ -27,10 +27,6 @@
       <h2 id="catalog-heading">赛道目录</h2>
       <details class="course-picker" id="course-picker">
         <summary>更换赛道</summary>
-        <span class="course-media">
-          <img id="track-photo-catalog" width="222" height="130" alt="" hidden>
-          <canvas id="course-preview" width="240" height="124" aria-hidden="true"></canvas>
-        </span>
         <label>搜索赛道<input id="course-search" type="search" placeholder="名称或赛道编号"></label>
         <label>可用状态<select id="course-filter">
           <option value="ready">可训练</option><option value="unavailable">待补资源或适配</option><option value="all">全部</option>
@@ -47,7 +43,13 @@
         <small id="kart-count" role="status">正在读取车型</small>
       </details>
       <dl class="spec">
-        <div><dt>赛道</dt><dd><strong id="catalog-course-title">城镇高速公路</strong><small id="catalog-course-spec">village_R01 · 2 圈计时赛</small></dd></div>
+        <div class="spec-track"><dt>赛道</dt><dd>
+          <span class="course-media">
+            <img id="track-photo-catalog" width="222" height="130" alt="" hidden>
+            <canvas id="course-preview" width="240" height="124" aria-hidden="true" hidden></canvas>
+          </span>
+          <strong id="catalog-course-title">城镇高速公路</strong><small id="catalog-course-spec">village_R01 · 2 圈计时赛</small>
+        </dd></div>
         <div><dt>环境</dt><dd>网页仿真</dd></div>
         <div><dt>资源版本</dt><dd>p3553</dd></div>
         <div><dt>训练车辆</dt><dd id="catalog-current-kart">正义 HT+ · 373</dd></div>
@@ -144,10 +146,45 @@
           <form id="training">
             <label class="wide" hidden>训练电脑<select name="workerId"><option value="">本机</option></select></label>
             <label class="wide">来源模型<select name="resume"><option value="">从零训练</option></select><small>选择已有模型可派生新任务，原检查点保留。</small></label>
-            <label class="wide">调参模式<select id="parameter-mode"><option value="simple">简易模式</option><option value="pro">专业模式</option></select></label>
-            <div id="player-options" class="settings-grid wide"></div>
-            <label data-manual-field>训练步数<input name="steps" type="number" min="256" max="1000000" step="256" value="4096" required><small>每步是 AI 看一眼赛道、做一次决定。这是本次练习的总次数。</small></label>
-            <label id="fixed-interval" hidden>每多少步保存一次<input name="checkpointInterval" type="number" min="256" max="1000000" step="256" value="4096" required disabled><small>每做这么多次决定就存一份进度。点击暂停时也会保存。</small></label>
+            <div class="training-choice wide">
+              <label>调参模式<select id="parameter-mode"><option value="simple">简易模式</option><option value="pro">专业模式</option><option value="custom">自定义模式</option></select></label>
+              <label>训练量单位<select id="budget-unit"><option value="races">按局</option><option value="steps">按步</option></select></label>
+            </div>
+            <div class="training-budget wide">
+              <label id="race-budget" for="race-target">训练局数 <output for="race-target" id="race-value"></output>
+                <input name="races" id="race-target" type="range" min="1" max="100" step="1" value="10">
+                <small id="race-budget-help">完赛、卡住或超时均算一局。达到目标后完成当前采样批再保存，同批可能多跑几局。</small>
+              </label>
+              <label id="step-budget" for="step-target" hidden>训练步数 <output for="step-target" id="steps-value"></output>
+                <input name="steps" id="step-target" type="range" min="256" max="999936" step="256" value="4096">
+                <small>每步是模型做一次驾驶决定。可用方向键微调。</small>
+              </label>
+              <label id="fixed-races" for="race-checkpoint" hidden>每多少局保存一次 <output for="race-checkpoint" id="checkpoint-races-value"></output>
+                <input name="checkpointRaces" id="race-checkpoint" type="range" min="1" max="100" step="1" value="10">
+                <small>达到保存局数后，在当前采样批结束时存档。</small>
+              </label>
+              <label id="fixed-interval" for="step-checkpoint" hidden>每多少步保存一次 <output for="step-checkpoint" id="checkpoint-steps-value"></output>
+                <input name="checkpointInterval" id="step-checkpoint" type="range" min="256" max="999936" step="256" value="4096">
+                <small>保存间隔会对齐采样步数。</small>
+              </label>
+            </div>
+            <div id="player-options" class="wide">
+              <h3>训练奖励</h3>
+              <p class="muted">奖励用来引导练习，成绩以最快有效完赛为准。</p>
+            </div>
+            <section id="custom-training" class="wide" hidden aria-labelledby="custom-training-heading">
+              <div class="section-heading"><h3 id="custom-training-heading">自定义参数</h3>
+                <label class="parameter-import">导入参数 JSON<input id="custom-parameter-file" type="file" accept=".json,application/json"></label>
+              </div>
+              <p id="custom-phase">先选参数和范围，再填写数值。</p>
+              <div id="custom-fields"></div>
+              <div class="actions">
+                <button type="button" id="custom-back" hidden>返回范围</button>
+                <button type="button" id="custom-next">确认参数范围</button>
+                <button type="button" id="custom-template">下载 JSON 模板</button>
+              </div>
+              <p id="custom-status" role="status"></p>
+            </section>
             <label data-pro>学习率<input name="learningRate" type="number" min="0.000001" max="0.01" step="0.000001" value="0.0003" required><small>决定每次学习时改多少。开太大容易把已经学会的动作改坏。</small></label>
             <label data-pro>随机种子<input name="seed" type="number" min="0" max="4294967295" step="1" value="17" required><small>像给抽签排一个顺序。同一个数字适合重做相同实验。</small></label>
             <label data-pro>CPU 核心上限<input name="cores" type="number" min="1" max="8" step="1" value="1" required><small>给训练几份电脑算力。电脑卡顿时可以选 1。</small></label>
@@ -161,7 +198,7 @@
           <ul id="worker-list" aria-label="训练机状态"></ul>
         </section>
         <section class="panel job-panel" aria-labelledby="job-heading">
-          <div class="section-heading"><h2 id="job-heading">训练任务与进度</h2><small>封存步数</small></div>
+          <div class="section-heading"><h2 id="job-heading">训练任务与进度</h2></div>
           <label>查看任务<select id="task-list" disabled><option>暂无任务</option></select></label>
           <p id="job-status" role="status">正在读取任务。</p>
           <progress id="progress" max="1" value="0" aria-label="当前训练完成比例"></progress>
@@ -179,6 +216,7 @@
             <button id="pause" disabled>暂停任务</button>
             <label>恢复时学习率<input id="resume-rate" type="number" min="0.000001" max="0.01" step="0.000001" disabled><small>控制恢复训练时，每次把开法改多少。固参任务继续用原值。</small></label>
             <label>追加训练步数<input id="append-steps" type="number" min="0" max="10000000" step="1" value="0" disabled><small>给手动任务多做几次驾驶决定。填 0 就沿用原来步数。</small></label>
+            <label id="append-races-control" hidden>追加训练局数<input id="append-races" type="number" min="0" max="100000" step="1" value="0" disabled></label>
             <button id="continue" disabled>继续原任务</button>
           </div>
           <pre id="error" role="alert" hidden></pre>

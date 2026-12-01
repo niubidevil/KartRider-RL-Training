@@ -88,7 +88,8 @@ try {
   launch('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
     'test/observe-windows-lock.ps1', '-SoakLog', soakLog, '-LockLog', lockLog, '-SampleSeconds', '2', '-TimeoutSeconds', '380']);
   const beforePage = await openConsole();
-  await beforePage.locator('input[name=steps]').fill('524288');
+  await beforePage.locator('#budget-unit').selectOption('steps');
+  await beforePage.locator('input[name=steps]').evaluate(input => { input.value = '524288'; input.dispatchEvent(new Event('input')); });
   const started = beforePage.waitForResponse(response => response.url() === origin + '/api/training'
     && response.request().method() === 'POST');
   await beforePage.getByRole('button', { name: '派发后台训练' }).click();

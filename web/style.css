@@ -246,7 +246,15 @@ td details a { display: block; margin: .3rem 0; }
   }
 }
 
-.layout:has(> .catalog[hidden]) { max-width: 107rem; }
+.layout:has(> .catalog[hidden]) {
+  --page-gutter: clamp(.75rem, 5vw, 6rem);
+  width: min(96rem, calc(100% - 2 * var(--page-gutter)));
+  max-width: none;
+  padding-inline: 0;
+}
+.spec .spec-track { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; }
+.spec-track .course-media { margin: 0 0 .6rem; }
+.spec-track #catalog-course-title { display: block; }
 .result-list { display: grid; gap: .45rem; list-style: none; padding: 0; }
 .result-list li { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; min-width: 0; padding: .65rem;
   background: var(--inset); border: 1px solid var(--border); border-radius: .45rem; }
@@ -274,6 +282,21 @@ td details a { display: block; margin: .3rem 0; }
 .result-time { color: var(--accent); font-size: 1.35rem; font-variant-numeric: tabular-nums; }
 .subnav a { text-decoration: none; }
 #player-options { padding: .75rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--inset); }
+#player-options h3 { margin-bottom: .25rem; }
+#player-options p { margin-top: 0; }
+#player-options .settings-grid label { grid-column: auto; }
+.training-choice, .custom-parameter { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.training-budget, #custom-training { padding: .8rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--inset); }
+.training-budget label { grid-template-columns: 1fr auto; align-items: center; }
+.training-budget :is(input,small) { grid-column: 1 / -1; }
+.training-budget input[type=range] { min-height: 1.6rem; padding: 0; border: 0; accent-color: var(--accent); }
+.training-budget output { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent); }
+.custom-parameter { margin-top: .65rem; padding: .65rem; border: 1px solid var(--border); border-radius: .35rem; }
+.custom-parameter strong { grid-column: 1 / -1; }
+.parameter-import { max-width: 100%; }
+.parameter-import input { max-width: 100%; }
+#custom-fields { margin-top: .75rem; }
+#custom-status:empty { display: none; }
 #archive-model { max-width: 34rem; }
 #archive-records { max-height: 28rem; overflow: auto; }
 #archive-confirm { width: min(31rem, calc(100% - 2rem)); background: var(--surface); color: var(--text);

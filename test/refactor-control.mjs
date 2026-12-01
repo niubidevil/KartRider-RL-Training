@@ -67,21 +67,49 @@ async function browserPages() {
         if (route.startsWith('resources-')) await page.locator('#resources-content form').waitFor();
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2),
           'page overflow: ' + route + ' at ' + width);
+        if (width === 1440 && !route.startsWith('training-')) {
+          assert.ok(await page.locator('.layout').evaluate(layout => layout.getBoundingClientRect().left >= 40));
+        }
       }
     }
     await page.getByRole('link', { name: '训练', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('#training [type=submit]').disabled);
-    assert.equal(await page.locator('#training [name=steps]').isVisible(), true);
+    assert.equal(await page.locator('#race-target').isVisible(), true);
+    assert.equal(await page.locator('#training [name=steps]').isVisible(), false);
+    await page.locator('#budget-unit').selectOption('steps');
+    assert.equal(await page.locator('#step-target').getAttribute('type'), 'range');
+    assert.equal(await page.locator('#step-target').isVisible(), true);
+    await page.locator('#track-photo-catalog').waitFor();
+    assert.equal(await page.locator('#course-picker').evaluate(picker => picker.open), false);
     assert.equal(await page.locator('#player-options').isVisible(), true);
     assert.equal(await page.locator('#training-settings').isVisible(), false);
-    await page.getByLabel('碰撞', { exact: true }).selectOption('2');
+    await page.locator('#player-options [name=crashPenalty]').fill('8');
     await page.locator('#parameter-mode').selectOption('pro');
     assert.equal(await page.locator('#training [name=crashPenalty]').inputValue(), '8');
     await page.locator('#training [name=crashPenalty]').evaluate(input => { input.value = '6'; });
     await page.locator('#parameter-mode').selectOption('simple');
-    assert.equal(await page.getByLabel('碰撞', { exact: true }).inputValue(), 'custom');
+    assert.equal(await page.locator('#player-options [name=crashPenalty]').inputValue(), '6');
+    await page.locator('#parameter-mode').selectOption('custom');
+    await page.getByLabel('添加参数').selectOption('crashPenalty');
+    await page.getByLabel('最大值').fill('10');
+    await page.getByRole('button', { name: '确认参数范围' }).click();
+    assert.equal(await page.getByLabel('数值', { exact: true }).inputValue(), '6');
+    const importFile = (min, max, value) => page.locator('#custom-parameter-file').setInputFiles({
+      name: 'settings.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
+        format: 'ppkdc-training-parameters-v1', parameters: { crashPenalty: { min, max, value } },
+      })),
+    });
+    await importFile(0, 5, 9);
+    await page.getByText('每次碰撞扣分的范围或数值无效。', { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('数值', { exact: true }).inputValue(), '6');
+    await importFile(0, 10, 4);
+    await page.getByText('参数已导入，请确认数值。', { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('数值', { exact: true }).inputValue(), '4');
     await page.getByRole('link', { name: '固参自动', exact: true }).click();
-    assert.equal(await page.getByLabel('每多少步保存一次').isVisible(), true);
+    assert.equal(await page.locator('#step-checkpoint').isVisible(), true);
+    await page.locator('#budget-unit').selectOption('races');
+    assert.equal(await page.locator('#race-checkpoint').isVisible(), true);
+    assert.ok(await page.locator('#parameter-mode option[value=custom]').evaluate(option => option.hidden && option.disabled));
     assert.equal(await page.locator('#training [name=steps]').isVisible(), false);
     assert.equal(await page.locator('#help-nSteps').count(), 1);
     await page.getByRole('link', { name: 'LLM 调参', exact: true }).click();

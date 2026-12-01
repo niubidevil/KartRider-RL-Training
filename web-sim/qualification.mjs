@@ -63,11 +63,9 @@ export function championsByProtocol(runs) {
     return allowed.test(run.protocol)
       && [run.baseline, run.candidate].every(rows => rows.length === holdout.length
         && rows.every((row, index) => row.cruise === holdout[index]))
-      && candidate.completed >= baseline.completed && candidate.completed >= 19
-      && candidate.crashes <= baseline.crashes && candidate.medianMs <= baseline.medianMs - 250;
+      && candidate.completed >= 19 && candidate.medianMs < baseline.medianMs;
   }).map(run => ({ name: run.name, steps: run.steps, protocol: run.protocol, ...summarizeRaces(run.candidate) }));
-  const ranked = qualifying.sort((a, b) => b.completed - a.completed || a.crashes - b.crashes
-    || a.medianMs - b.medianMs || (a.steps ?? Infinity) - (b.steps ?? Infinity)
+  const ranked = qualifying.sort((a, b) => a.medianMs - b.medianMs || (a.steps ?? Infinity) - (b.steps ?? Infinity)
     || a.name.localeCompare(b.name));
   const groups = {};
   for (const run of ranked) groups[run.protocol] ??= run;
@@ -76,7 +74,5 @@ export function championsByProtocol(runs) {
 
 export function rankedChampion(runs) {
   const groups = Object.values(championsByProtocol(runs));
-  return groups.find(run => run.protocol.endsWith('speed-offset-v1')) ??
-    groups.find(run => run.protocol.endsWith('full-input-v1')) ??
-    runs.map(run => groups.find(group => group.protocol === run.protocol)).find(Boolean) ?? null;
+  return groups.sort((a, b) => a.medianMs - b.medianMs || a.name.localeCompare(b.name))[0] ?? null;
 }

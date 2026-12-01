@@ -197,7 +197,7 @@ test('a provider timeout clears the request and leaves the scheduler available',
   assert.equal(result.events.at(-1).event, 'scheduler-error');
 });
 
-test('champion promotion rejects faster candidates that add collisions', () => {
+test('champion promotion uses completion time among qualifying runs', () => {
   const speeds = Array.from({ length: 24 }, (_, index) => index + 137)
     .filter(speed => ![142, 148, 152, 158].includes(speed));
   const report = (name, timeMs, crashes) => ({
@@ -206,7 +206,7 @@ test('champion promotion rejects faster candidates that add collisions', () => {
     candidate: speeds.map(cruise => ({ cruise, timeMs, outcome: 'finished', crashes })),
   });
   const result = rankedChampion([report('fast-dirty', 160_000, 1), report('clean', 200_000, 0)]);
-  assert.equal(result.name, 'clean');
+  assert.equal(result.name, 'fast-dirty');
   assert.equal(result.completed, 20);
   const otherKart = { ...report('other-kart', 200_000, 0),
     protocol: 'kart1466-speed-offset-v1', config: { track: 'china_R11', kart: 1466 } };

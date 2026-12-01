@@ -3,6 +3,7 @@ import { initializeWorkbench, summarizeEpisodes } from './workbench.mjs';
 import { currentSelection, selectionReady, selectionTitle, selectRace, updateTrackStats } from './race-selection.mjs';
 import { defaults, schema, validateSettings } from '../web-sim/training-settings.mjs';
 import { parameterHelp } from './parameter-help.mjs';
+import { setupCustomTraining } from './custom-training.mjs';
 import { page } from './pages.mjs';
 
 const form = get('training');
@@ -49,13 +50,14 @@ function renderStages(jobs) {
   const list = get('current-stage');
   const relevant = jobs.filter(job => active.has(job.status));
   const rows = relevant.length ? relevant : jobs.slice(0, 8);
-  const signature = JSON.stringify(rows.map(job => [job.name, job.status, job.progress, job.bestEpisode, job.episodes.at(-1)]));
+  const signature = JSON.stringify(rows.map(job => [job.name, job.status, job.progress, job.completedRaces, job.bestEpisode, job.episodes.at(-1)]));
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
   list.replaceChildren(...rows.map(job => {
     const row = document.createElement('li');
     const last = job.episodes.at(-1);
-    appendRaceRow(row, job, [labels[job.status], job.progress + ' 步', '最近 ' + clock(last?.timeMs),
+    appendRaceRow(row, job, [labels[job.status], job.targetRaces || job.checkpointRaces
+      ? job.completedRaces + ' 局' : job.progress + ' 步', '最近 ' + clock(last?.timeMs),
       '最快 ' + clock(job.bestEpisode?.timeMs)].join(' · '));
     return row;
   }));
@@ -98,70 +100,70 @@ function configureForm() {
     if (!['trainingCruises', 'speedTicks'].includes(key)) groups.get(rule.group).append(label);
   }
   setSettings(defaults);
-  const syncSteps = () => {
-    const rollout = parameterFields.get('nSteps').valueAsNumber;
-    if (!Number.isInteger(rollout) || rollout < 64) return;
+  const syncSteps = requested => {
+    const rollout = requested ?? parameterFields.get('nSteps').valueAsNumber;
+    if (!Number.isInteger(rollout) || rollout < schema.nSteps.min || rollout > schema.nSteps.max) return;
     for (const name of ['steps', 'checkpointInterval']) {
       const input = form.elements[name];
       input.min = rollout;
       input.step = rollout;
+      input.max = Math.floor(1_000_000 / rollout) * rollout;
+      input.dispatchEvent(new Event('input'));
     }
   };
-  parameterFields.get('nSteps').addEventListener('input', syncSteps);
-  return syncSteps;
+  parameterFields.get('nSteps').addEventListener('input', () => syncSteps());
+  return { syncSteps, rewards: groups.get('奖励') };
 }
 
-function configurePlayerOptions(syncSteps) {
+function readSettings() {
+  return Object.fromEntries([...parameterFields].map(([key, input]) => [key, input.type === 'checkbox' ? input.checked
+    : input.type === 'number' ? input.valueAsNumber : input.value.split(/[,，]/).map(v => Number(v.trim() || NaN))]));
+}
+
+function configureModes(rewards, align) {
   const mode = get('parameter-mode');
-  const easy = get('player-options');
-  const reflect = [];
-  const groups = [
-    ['圈速', '越偏向冲成绩，AI 越愿意冒险抢时间。', ['先跑完', '均衡', '冲成绩'],
-      [{ timePenalty: 0.18, finishReward: 25 }, { timePenalty: 0.35, finishReward: 15 }, { timePenalty: 0.85, finishReward: 15 }]],
-    ['碰撞', '越重视少撞墙，AI 越在意干净过弯。', ['宽容', '一般', '严格'],
-      [{ crashPenalty: 1.5 }, { crashPenalty: 3 }, { crashPenalty: 8 }]],
-    ['漂移', '只给真正发生的漂移加分。', ['自由发挥', '鼓励漂移', '多练漂移'],
-      [{ driftReward: 0 }, { driftReward: 0.08 }, { driftReward: 0.25 }]],
-    ['加速', '用上氮气才加分。', ['自由发挥', '鼓励用氮气', '多练氮气'],
-      [{ nitroReward: 0 }, { nitroReward: 0.12 }, { nitroReward: 0.35 }]],
-  ];
-  for (const [index, [title, help, choices, values]] of groups.entries()) {
-    const label = document.createElement('label');
-    const select = document.createElement('select');
-    const name = document.createElement('span');
-    name.id = 'player-option-name-' + index;
-    name.textContent = title;
-    select.setAttribute('aria-labelledby', name.id);
-    select.replaceChildren(...choices.map((choice, index) => new Option(choice, index)));
-    const custom = new Option('沿用专业设置', 'custom');
-    custom.disabled = true;
-    select.add(custom);
-    reflect.push(() => {
-      const selected = values.findIndex(preset => Object.entries(preset).every(([key, value]) =>
-        parameterFields.get(key).valueAsNumber === value));
-      select.value = selected >= 0 ? selected : 'custom';
-    });
-    select.selectedIndex = title === '圈速' || title === '碰撞' ? 1 : 0;
-    const note = document.createElement('small');
-    note.id = 'player-option-help-' + index;
-    note.textContent = help;
-    select.setAttribute('aria-describedby', note.id);
-    select.addEventListener('change', () => {
-      for (const [key, value] of Object.entries(values[select.selectedIndex])) parameterFields.get(key).value = value;
-      if (title === '加速' && select.selectedIndex && !form.elements.resume.value) parameterFields.get('nitroInventory').checked = true;
-      syncSteps();
-    });
-    label.append(name, select, note);
-    easy.append(label);
-  }
+  const simple = get('player-options');
+  const professionalRewards = rewards.parentNode;
+  const editor = get('custom-training');
+  const customOption = mode.querySelector('[value=custom]');
   const show = () => {
-    const simple = mode.value === 'simple';
-    easy.hidden = !simple;
-    if (simple) for (const sync of reflect) sync();
-    for (const part of form.querySelectorAll('[data-pro]')) part.hidden = simple || part.hasAttribute('data-manual-field') && page === 'training-fixed';
+    const fixed = page === 'training-fixed';
+    customOption.hidden = customOption.disabled = fixed;
+    if (fixed && mode.value === 'custom') mode.value = 'simple';
+    simple.hidden = mode.value !== 'simple';
+    editor.hidden = mode.value !== 'custom';
+    (simple.hidden ? professionalRewards : simple).append(rewards);
+    for (const part of form.querySelectorAll('[data-pro]')) {
+      part.hidden = mode.value !== 'pro' || part.hasAttribute('data-manual-field') && fixed;
+      for (const input of part.querySelectorAll('input')) input.disabled = part.hidden;
+    }
+    for (const input of rewards.querySelectorAll('input')) input.disabled = mode.value === 'custom';
+    align(mode.value);
   };
   mode.addEventListener('change', show);
-  addEventListener('ppkdc-parameters', show);
+  addEventListener('ppkdc-page', show);
+  show();
+}
+
+function configureBudget() {
+  const unit = get('budget-unit');
+  const budget = [
+    ['race-budget', 'races', 'race-value', ' 局', false],
+    ['step-budget', 'steps', 'steps-value', ' 步', false],
+    ['fixed-races', 'checkpointRaces', 'checkpoint-races-value', ' 局', true],
+    ['fixed-interval', 'checkpointInterval', 'checkpoint-steps-value', ' 步', true],
+  ];
+  function show() {
+    const fixed = page === 'training-fixed';
+    for (const [id, field, value, suffix, automatic] of budget) {
+      const input = form.elements[field];
+      get(id).hidden = input.disabled = fixed !== automatic || (unit.value === 'races') !== (suffix === ' 局');
+      get(value).value = Number(input.value).toLocaleString('zh-CN') + suffix;
+      input.setAttribute('aria-valuetext', get(value).value);
+    }
+  }
+  for (const [, name] of budget) form.elements[name].addEventListener('input', show);
+  unit.addEventListener('change', show);
   addEventListener('ppkdc-page', show);
   show();
 }
@@ -171,7 +173,6 @@ function setSettings(settings) {
     if (input.type === 'checkbox') input.checked = settings[key];
     else input.value = Array.isArray(settings[key]) ? settings[key].join(', ') : settings[key];
   }
-  dispatchEvent(new Event('ppkdc-parameters'));
 }
 
 function plot(episodes) {
@@ -228,25 +229,33 @@ function plot(episodes) {
 }
 
 function showJob(job) {
+  const fixed = job?.fixedInterval || job?.checkpointRaces;
+  const raceBudget = job?.targetRaces || job?.checkpointRaces;
   if (selectedTask !== job?.name) {
     get('resume-rate').value = job?.learningRate ?? 0.0003;
-    get('append-steps').value = job?.imported && !job.fixedInterval && job.progress >= job.steps &&
+    get('append-steps').value = job?.imported && !fixed && !raceBudget && job.progress >= job.steps &&
       job.steps + job.settings.nSteps <= job.settings.groupStepBudget ? job.settings.nSteps : 0;
+    get('append-races').value = job?.imported && job.targetRaces && job.completedRaces >= job.targetRaces ? 1 : 0;
   }
   selectedTask = job?.name;
-  const progress = !job ? '' : job.fixedInterval
+  const progress = !job ? '' : raceBudget ? (fixed ? '已跑 ' + job.completedRaces : job.completedRaces + ' / ' + job.targetRaces) +
+    ' 局 · 已保存 ' + job.sealedRaces + ' 局'
+    : fixed
     ? '已跑 ' + job.progress + ' 步 · 已保存至第 ' + job.sealedSteps + ' 步'
     : job.progress + ' / ' + job.steps + ' 步';
-  const status = job ? labels[job.status] + ' · ' + progress : '暂无任务';
+  const limit = job?.stopReason === 'step-budget' ? ' · 达到步数上限' : '';
+  const status = job ? labels[job.status] + ' · ' + progress + limit : '暂无任务';
   if (get('job-status').textContent !== status) get('job-status').textContent = status;
-  get('progress').hidden = Boolean(job?.fixedInterval);
-  get('progress').value = job ? job.progress / job.steps : 0;
+  get('progress').hidden = Boolean(fixed);
+  get('progress').value = !job ? 0 : job.targetRaces ? job.completedRaces / job.targetRaces : job.progress / job.steps;
   get('step-rate').textContent = Number.isFinite(job?.stepsPerSecond) ? job.stepsPerSecond.toFixed(1) + ' 步/秒' : '—';
   get('session-time').textContent = Number.isFinite(job?.sessionSeconds) ? job.sessionSeconds.toFixed(1) + ' 秒' : '—';
   get('pause').disabled = job?.status !== 'running' || job.remote;
   get('continue').disabled = !job?.recoverable || job.versionReady === false || !['paused', 'failed'].includes(job.status) || job.policyMode !== 'full';
-  get('resume-rate').disabled = get('continue').disabled || Boolean(job?.fixedInterval);
-  get('append-steps').disabled = get('continue').disabled || Boolean(job?.fixedInterval);
+  get('resume-rate').disabled = get('continue').disabled || Boolean(fixed);
+  get('append-steps').disabled = get('continue').disabled || Boolean(fixed);
+  get('append-races-control').hidden = !job?.targetRaces;
+  get('append-races').disabled = get('continue').disabled || !job?.targetRaces;
   get('append-steps').step = job?.settings?.nSteps ?? 256;
   get('error').hidden = !job?.error;
   get('error').textContent = job?.error ?? '';
@@ -256,7 +265,7 @@ function showJob(job) {
   model.hidden = !job?.recoverable || job.remote;
   if (!model.hidden) {
     model.href = '/api/models/' + encodeURIComponent(job.name);
-    model.textContent = '导出可续训模型 · 第 ' + job.sealedSteps + ' 步';
+    model.textContent = '导出可续训模型 · ' + (raceBudget ? '已保存 ' + job.sealedRaces + ' 局' : '第 ' + job.sealedSteps + ' 步');
   }
   const recent = job?.episodes.at(-1);
   const samples = job?.episodes ?? [];
@@ -289,7 +298,8 @@ function showJob(job) {
     ...(job?.periodic ?? []).slice(-8).map(row => `${row.steps} 步阶段评估 · ${row.outcome} · ${clock(row.timeMs)} · 碰撞 ${row.crashes}`),
     ...(job?.demonstration ? [`按键模仿 ${job.demonstration.frames} 帧 · ${job.demonstration.epochs} 轮`] : []),
     ...(job?.settings ? Object.entries(job.settings).map(([key, value]) => `${schema[key]?.label ?? key} ${value}`) : []),
-    ...(job?.stopReason && job.stopReason !== 'target' ? [`结束原因 ${job.stopReason === 'early-stop' ? '阶段成绩未改善' : '达到时长预算'}`] : []),
+    ...(job?.stopReason && job.stopReason !== 'target' ? [`结束原因 ${({ 'early-stop': '阶段成绩未改善',
+      'time-budget': '达到时长预算', 'step-budget': '达到步数上限' })[job.stopReason] ?? job.stopReason}`] : []),
   ].join('\n');
   plot(job?.episodes ?? []);
 }
@@ -428,13 +438,15 @@ function showRuns(runs, champion, champions = {}) {
 }
 
 export function initializeTraining() {
-  const syncSteps = configureForm();
+  const { syncSteps, rewards } = configureForm();
+  const custom = setupCustomTraining(key => {
+    const input = parameterFields.get(key) ?? form.elements[key];
+    return input.type === 'checkbox' ? input.checked : input.valueAsNumber;
+  }, ({ settings }) => validateSettings({ ...readSettings(), ...settings }), syncSteps);
   addEventListener('ppkdc-page', event => {
     const fixed = event.detail === 'training-fixed';
     if (!fixed && event.detail !== 'training-manual') return;
     get('training-heading').textContent = fixed ? '固参自动训练' : '手动调参训练';
-    get('fixed-interval').hidden = !fixed;
-    form.elements.checkpointInterval.disabled = !fixed;
     for (const field of form.querySelectorAll('[data-manual-field]')) {
       field.hidden = fixed;
       field.querySelector('input').disabled = fixed;
@@ -519,6 +531,7 @@ export function initializeTraining() {
         get('continue').disabled = true;
         get('resume-rate').disabled = true;
         get('append-steps').disabled = true;
+        get('append-races').disabled = true;
       }
       get('host-resources').textContent = host
         ? '主机 ' + host.cpus + ' 逻辑核 · 可用内存 ' + (host.freeBytes / 2 ** 30).toFixed(1) + ' / ' +
@@ -546,13 +559,18 @@ export function initializeTraining() {
     submit.disabled = true;
     const fields = form.elements;
     try {
-      const settings = validateSettings(Object.fromEntries([...parameterFields].map(([key, input]) => [key,
-        input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber : input.value.split(/[,，]/).map(v => Number(v.trim() || NaN))])));
+      const settings = readSettings();
       const fixed = page === 'training-fixed';
-      const seeds = !fixed && fields.seeds.value.trim() ? fields.seeds.value.split(/[,，]/).map(v => Number(v.trim() || NaN)) : [];
+      const byRace = get('budget-unit').value === 'races';
+      const customParameters = get('parameter-mode').value === 'custom' ? custom.profile() : undefined;
+      if (!customParameters) validateSettings(settings);
+      const seeds = !fixed && get('parameter-mode').value === 'pro' && fields.seeds.value.trim()
+        ? fields.seeds.value.split(/[,，]/).map(v => Number(v.trim() || NaN)) : [];
       const { name } = await post('/api/training', {
-        steps: fixed ? settings.nSteps : fields.steps.valueAsNumber, seed: fields.seed.valueAsNumber,
-        fixedInterval: fixed ? fields.checkpointInterval.valueAsNumber : 0,
+        ...(!byRace ? { steps: fixed ? settings.nSteps : fields.steps.valueAsNumber,
+          fixedInterval: fixed ? fields.checkpointInterval.valueAsNumber : 0 } : fixed
+          ? { checkpointRaces: fields.checkpointRaces.valueAsNumber } : { targetRaces: fields.races.valueAsNumber }),
+        seed: fields.seed.valueAsNumber, customParameters,
         learningRate: fields.learningRate.valueAsNumber, resume: fields.resume.value,
         cores: fields.cores.valueAsNumber, qualification: !fixed && fields.qualification.checked,
         workerId: fixed ? '' : fields.workerId.value, policyMode: 'full', settings, seeds,
@@ -583,8 +601,9 @@ export function initializeTraining() {
       });
       const result = await response.json();
       selectedId = result.name;
-      location.hash = result.fixedInterval ? 'training-fixed' : 'training-manual';
-      message.textContent = '已导入 ' + result.name + ' · 从第 ' + result.steps + ' 步继续。';
+      location.hash = result.fixedInterval || result.checkpointRaces ? 'training-fixed' : 'training-manual';
+      message.textContent = '已导入 ' + result.name + (result.targetRaces || result.checkpointRaces
+        ? ' · 已保存 ' + result.completedRaces + ' 局。' : ' · 从第 ' + result.steps + ' 步继续。');
       await selectRace(result);
       await refresh();
     } catch (error) {
@@ -608,8 +627,9 @@ export function initializeTraining() {
       try {
         await post('/api/training/' + encodeURIComponent(selectedTask) + '/' + action, action === 'pause' ? {}
           : get('resume-rate').disabled ? {}
-            : { learningRate: get('resume-rate').valueAsNumber, appendSteps: get('append-steps').valueAsNumber || 0 });
-        if (action === 'resume') get('append-steps').value = 0;
+            : { learningRate: get('resume-rate').valueAsNumber, appendSteps: get('append-steps').valueAsNumber || 0,
+              appendRaces: get('append-races').disabled ? 0 : get('append-races').valueAsNumber || 0 });
+        if (action === 'resume') get('append-steps').value = get('append-races').value = 0;
         get('form-message').textContent = action === 'pause' ? '已请求在下一次 PPO 更新后暂停。' : '从检查点恢复中。';
       } catch (error) {
         get('form-message').textContent = error.message;
@@ -623,6 +643,7 @@ export function initializeTraining() {
   }
   void poll();
   addEventListener('ppkdc-archive-changed', () => void refresh());
-  configurePlayerOptions(syncSteps);
+  configureModes(rewards, mode => mode === 'custom' ? custom.align() : syncSteps());
+  configureBudget();
   return refresh;
 }
