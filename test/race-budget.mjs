@@ -65,7 +65,7 @@ async function continueCompleted(name) {
     'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe' });
   try {
     const page = await browser.newPage();
-    await page.goto(origin + '/web/#training-manual');
+    await page.goto(origin + '/web/#training-history');
     await page.locator('#task-list').selectOption(name);
     await page.waitForFunction(() => document.querySelector('#append-races').value === '1' &&
       !document.querySelector('#continue').disabled);
@@ -93,6 +93,11 @@ try {
   assert.equal(list.rows.filter(row => row.stage === 'training').length, result.completedRaces);
   assert.equal(list.total, 10);
   assert.equal(Math.max(...list.rows.map(row => row.steps)), result.sealedSteps);
+  const failed = result.episodes.filter(row => row.outcome !== 'finished');
+  assert.ok(failed.length > 0 && failed.every(row => Number.isFinite(row.distance)));
+  assert.equal(result.replays.farthest.distance, Math.max(...failed.map(row => row.distance)));
+  assert.ok(list.rows.some(row => row.id === result.replays.farthest.id));
+  assert.match(result.replays.latest.id, /train-/);
   const manualUpdates = await updatesFrom(name);
   assert.equal(manualUpdates.length, 1);
   assert.equal(manualUpdates[0].samples, result.progress);

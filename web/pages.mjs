@@ -6,11 +6,13 @@ export function initializePages() {
   function show() {
     const hash = location.hash.slice(1);
     const parent = document.getElementById(hash)?.closest('[data-page]');
-    page = routes.has(hash) ? hash : parent?.dataset.page.split(' ')[0] ?? 'overview';
+    const options = parent?.dataset.page.split(' ');
+    page = routes.has(hash) ? hash : options?.includes(page) ? page : options?.[0] ?? 'overview';
     document.documentElement.dataset.page = page;
     for (const section of sections) section.hidden = !section.dataset.page.split(' ').includes(page);
     for (const link of document.querySelectorAll('[data-nav], .subnav a')) {
-      const active = link.dataset.nav ? link.dataset.nav === page.split('-')[0] : link.hash === '#' + page;
+      const active = link.dataset.nav ? link.dataset.nav === page.split('-')[0] :
+        link.dataset.routes ? link.dataset.routes.split(' ').includes(page) : link.hash === '#' + page;
       if (active) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }

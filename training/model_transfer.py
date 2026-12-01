@@ -9,6 +9,7 @@ import re
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from stable_baselines3.common.vec_env import DummyVecEnv
+from batch_env import BatchSampling
 
 from checkpoint import SHARED_FORMAT, restore_checkpoint
 from environment import DEFAULT_KART, DEFAULT_TRACK, KartSimEnvironment
@@ -36,7 +37,8 @@ def export_model(source, destination):
                 data = json.loads(read_member(policy, "data"))
                 params = {name: read_member(policy, name) for name in MEMBERS - {"state.json"}}
                 state["updates"] = data["_n_updates"]
-                state["episodeStarts"] = [not state["environment"]["actions"]]
+                snapshots = state["environment"].get("environments", [state["environment"]])
+                state["episodeStarts"] = [not snapshot["actions"] for snapshot in snapshots]
         state["format"] = SHARED_FORMAT
         state["config"].setdefault("track", DEFAULT_TRACK)
         state["config"].setdefault("kart", DEFAULT_KART)
@@ -110,14 +112,20 @@ def inspect_model(path):
                 raise ValueError('Invalid pending segment publication.')
     if not 0.000001 <= config["learningRate"] <= 0.01 or not 0 <= config["seed"] < 2**32:
         raise ValueError("Invalid training parameters.")
-    if (len(state["environment"]["actions"]) > 112_501 or not isinstance(state["episodeStarts"], list) or
-            len(state["episodeStarts"]) != 1 or type(state["episodeStarts"][0]) is not bool):
+    snapshots = state["environment"].get("environments", [state["environment"]])
+    if (len(snapshots) != settings["environments"] or any(len(item["actions"]) > 112_501 for item in snapshots) or
+            not isinstance(state["episodeStarts"], list) or len(state["episodeStarts"]) != len(snapshots) or
+            any(type(value) is not bool for value in state["episodeStarts"])):
         raise ValueError("Invalid episode state.")
-    environment = KartSimEnvironment(mode=config["policyMode"], track=config["track"], kart=config["kart"],
-                                     settings=settings)
-    env = DummyVecEnv([lambda: environment])
+    if settings["environments"] > 1:
+        env = BatchSampling(config["policyMode"], config["track"], config["kart"], settings, config.get("course"))
+        environment = env
+    else:
+        environment = KartSimEnvironment(mode=config["policyMode"], track=config["track"], kart=config["kart"],
+                                         settings=settings, course=config.get("course"))
+        env = DummyVecEnv([lambda: environment])
     try:
-        restore_checkpoint(path, env, environment)
+        restore_checkpoint(path, env, environment, device=state.get("sampling", {}).get("device", "cpu"))
     finally:
         env.close()
     return {"config": config, "steps": steps}

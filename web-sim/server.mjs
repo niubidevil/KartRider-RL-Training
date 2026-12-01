@@ -11,16 +11,18 @@ import { promisify } from 'node:util';
 import { inflateSync } from 'node:zlib';
 import { createServer } from '../.runtime/KartSim-main/client/node_modules/vite/dist/node/index.js';
 import { sameModelId, trainingJobs, validRunName } from './jobs.mjs';
-import { championsByProtocol, rankedChampion, slowerSections, summarizeRaces } from './qualification.mjs';
+import { championsByProtocol, pairedRanking, rankedChampion, slowerSections, summarizeRaces } from './qualification.mjs';
 import { inspectEnvironment } from './doctor.mjs';
 import { createTuner } from './tuning.mjs';
 import { trainingFleet } from './fleet.mjs';
-import { defaultSelection, raceCatalog, requireTrack, sameSelection, selectionOf, vehicleAvailability, vehicleById } from './race-catalog.mjs';
+import { defaultSelection, raceCatalog, requireTrack, sameSelection, selectionOf, trackById, vehicleAvailability, vehicleById } from './race-catalog.mjs';
 import { hashValue, resourceFile, trackIdentity, vehicleIdentity } from './resource-state.mjs';
 import { buildStandings } from './race-standings.mjs';
 import { register as registerTypescript } from '../.runtime/KartSim-main/client/node_modules/tsx/dist/esm/api/index.mjs';
 import { prepareTrackRuntime } from './prepare-track-runtime.mjs';
 import { gameFiles } from './serve-game-files.mjs';
+import { publishedFile, publishedState } from './publication.mjs';
+import { validatePolicyBundle } from './protocol.mjs';
 import { gameRevision, gameRoot, listGameVersions, registerGameImports, requestedGameVersion,
   requestedRevision, resolveGameImport, validRevision } from './game-version.mjs';
 
@@ -31,6 +33,8 @@ registerTypescript();
 const { archiveReader } = await import('./archive-files.mjs');
 import { raceRecords } from './race-records.mjs';
 const resources = await import('./manage-resources.mjs');
+const { loadVehicleProfile } = await import('./vehicle-profile.mjs');
+const { prepareRaceImport } = await import('./record-import.mjs');
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mirror = join(gameRoot, 'mirror');
@@ -41,6 +45,7 @@ process.env.PPKDC_GAME_ROOT = gameRoot;
 process.env.PPKDC_GAME_REVISION = gameRevision;
 const runs = process.env.PPKDC_RUNS_DIR ?? join(root, 'runs');
 const python = process.env.PPKDC_PYTHON ?? join(root, '.runtime', 'python', 'Scripts', 'python.exe');
+let computeStatus = { cuda: false, devices: [] };
 const port = Number(process.env.PPKDC_PORT ?? '8790');
 const archive = 'track_village_R01.rho';
 const runtimeDist = join(root, 'web-sim', 'node_modules', 'onnxruntime-web', 'dist');
@@ -54,6 +59,7 @@ const records = raceRecords(runs, join(runs, '_imported-records'));
 const migrationHold = join(root, '.runtime', 'migration-hold');
 let exporting = false;
 let managingAssets = false;
+const diagnosticRuns = new Set();
 const held = () => existsSync(migrationHold);
 const fleet = trainingFleet(root, {
   token: process.env.PPKDC_ENABLE_LAN_WORKERS === '1' ? process.env.PPKDC_WORKER_TOKEN : undefined,
@@ -65,6 +71,8 @@ const remoteJobs = () => fleet.configured ? fleet.list() : [];
 const tuner = createTuner(process.env.PPKDC_TUNING_DIR ?? join(root, '.runtime', 'tuning'), jobs);
 const migrations = join(root, '.runtime', 'migrations');
 const execute = promisify(execFile);
+const compute = execute(python, [join(root, 'training', 'runtime_probe.py')], { timeout: 25_000, windowsHide: true })
+  .then(({ stdout }) => { computeStatus = JSON.parse(stdout); return computeStatus; }).catch(() => computeStatus);
 const evaluationCache = new Map();
 const personal = JSON.parse(await readFile(personalFile, 'utf8').catch(error => {
   if (error.code === 'ENOENT') return '{}';
@@ -217,27 +225,47 @@ async function receivePackage(request, restore) {
 }
 
 async function listRuns() {
-  const entries = await readdir(runs, { withFileTypes: true }).catch(error => {
+    const entries = await readdir(runs, { withFileTypes: true }).catch(error => {
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  const saved = await Promise.all(entries.filter(entry => entry.isDirectory()).map(async ({ name }) => {
+  const saved = await Promise.all(entries.filter(entry => entry.isDirectory() && validRunName(entry.name)).map(async ({ name }) => {
     try {
-      const file = join(runs, name, 'evaluation.json');
-      const [record, hasPolicy, hasKeys] = await Promise.all([
-        stat(file), access(join(runs, name, 'policy.json')).then(() => true, () => false),
-        access(join(runs, name, 'keys.json')).then(() => true, () => false),
+      const directory = join(runs, name);
+      const publication = publishedState(directory);
+      const file = publishedFile(directory, 'evaluation.json', publication);
+      const [record, hasPolicy] = await Promise.all([
+        stat(file), access(publishedFile(directory, 'policy.json', publication)).then(() => true, () => false),
       ]);
-      const signature = record.mtimeMs + ':' + record.size + ':' + hasPolicy + ':' + hasKeys;
+      const signature = [publication?.latest, record.mtimeMs, record.size, hasPolicy].join(':');
       const cached = evaluationCache.get(name);
       if (cached?.signature === signature) return cached.summary;
       const report = JSON.parse(await readFile(file, 'utf8'));
       const stripTrace = ({ trajectory, segments, ...result }) => result;
+      const qualifiedReport = source => ({
+        evaluationPlan: source.evaluationPlan, raceProtocol: source.raceProtocol, policyProtocol: source.policyProtocol,
+        evaluationProtocol: source.evaluationProtocol, publishedAt: source.publishedAt, generation: source.generation,
+      });
+      let stable;
+      const championGeneration = publication?.champion?.generation;
+      if (championGeneration && championGeneration !== publication.latest) {
+        const championFile = publishedFile(directory, 'evaluation.json', publication, championGeneration);
+        const champion = JSON.parse(await readFile(championFile, 'utf8'));
+        stable = { name, steps: champion.steps, config: champion.config, ...qualifiedReport(champion),
+          baseline: champion.baseline.map(stripTrace), candidate: champion.candidate.map(stripTrace) };
+      }
       const summary = {
-        name, steps: report.steps, config: report.config, hasPolicy, hasKeys, protocol: report.protocol,
+        name, steps: report.steps, config: report.config, hasPolicy, protocol: report.protocol, publication,
         baselineSummary: summarizeRaces(report.baseline), candidateSummary: summarizeRaces(report.candidate),
         slowerSections: slowerSections(report.baseline, report.candidate),
         baseline: report.baseline.map(stripTrace), candidate: report.candidate.map(stripTrace),
+        ...(report.evaluationPlan ? qualifiedReport(report) : {}),
+        ...(report.standard ? {
+          standard: { candidate: stripTrace(report.standard.candidate), baseline: stripTrace(report.standard.baseline) },
+          debug: { candidate: report.debug.candidate.map(stripTrace), baseline: report.debug.baseline.map(stripTrace) },
+        } : {}),
+        ...(report.courseReview ? { courseReview: report.courseReview } : {}),
+        ...(stable ? { stable } : {}),
       };
       evaluationCache.set(name, { signature, summary });
       return summary;
@@ -250,13 +278,17 @@ async function listRuns() {
   for (const name of evaluationCache.keys()) {
     if (!present.has(name)) evaluationCache.delete(name);
   }
-  return saved.filter(Boolean).sort((left, right) => right.name.localeCompare(left.name));
+  const summaries = await Promise.all(saved.filter(Boolean).map(async summary => ({
+    ...summary, hasKeys: await records.hasEvaluationKeys(summary.name, summary.candidate),
+  })));
+  return summaries.sort((left, right) => right.name.localeCompare(left.name));
 }
 
 const app = await createServer({
   root,
   configFile: false,
   cacheDir: join(stateDir, 'vite', gameRevision),
+  optimizeDeps: { entries: ['web/index.html', 'web/native-race.html'] },
   resolve: { alias: [
     { find: /^three$/, replacement: join(gameRoot, 'client', 'node_modules', 'three', 'build', 'three.module.js') },
     { find: 'three/addons', replacement: join(gameRoot, 'client', 'node_modules', 'three', 'examples', 'jsm') },
@@ -267,7 +299,7 @@ const app = await createServer({
     strictPort: true,
     cors: false,
     hmr: false,
-    watch: { ignored: ['**/.runtime/**', '**/runs/**'] },
+    watch: { ignored: ['**/.runtime/**', '**/runs/**', '**/参考资料/**'] },
     fs: { deny: ['.env*', '*.{crt,pem}', '**/.git/**', '**/参考资料/**', '**/runs/**', '**/.runtime/test-fixtures/**'] },
   },
   plugins: [{
@@ -323,8 +355,12 @@ const app = await createServer({
             return reply(response, 200, { disabledVehicleIds: [], version: gameRevision, updatedAt: 0 });
           }
           if (request.method === 'GET' && path === '/api/catalog') return reply(response, 200, raceCatalog());
+          if (request.method === 'GET' && path === '/api/kart/profile') {
+            return reply(response, 200, await loadVehicleProfile(Number(url.searchParams.get('kart')),
+              { expectedHash: url.searchParams.get('hash'), physics: url.searchParams.get('physics') ?? undefined }));
+          }
           if (request.method === 'GET' && path === '/api/resources') {
-            return reply(response, 200, resources.listManagedResources(url.searchParams.get('type')));
+            return reply(response, 200, await resources.listManagedResources(url.searchParams.get('type')));
           }
           if (request.method === 'GET' && path === '/api/kart/glb') {
             const kart = vehicleById(Number(url.searchParams.get('kart')));
@@ -369,10 +405,14 @@ const app = await createServer({
           if (request.method === 'GET' && path === '/api/game-versions') return reply(response, 200, {
             active: gameRevision, requested: requestedRevision(), versions: listGameVersions(),
           });
+          if (request.method === 'GET' && path === '/api/records/retention') {
+            return reply(response, 200, await records.retention());
+          }
           if (request.method === 'GET' && path === '/api/records') {
             const page = Number(url.searchParams.get('offset') ?? 0);
             if (!Number.isSafeInteger(page) || page < 0) throw new TypeError('记录分页无效。');
-            return reply(response, 200, await records.list(url.searchParams.get('run'), page, url.searchParams.get('standalone') === '1'));
+            return reply(response, 200, await records.list(url.searchParams.get('run'), page,
+              url.searchParams.get('standalone') === '1', !exporting && !held()));
           }
           if (request.method === 'GET' && path.startsWith('/api/records/')) {
             const id = path.slice('/api/records/'.length);
@@ -390,8 +430,11 @@ const app = await createServer({
           }
           if (request.method === 'GET' && path === '/api/personal-records') return reply(response, 200, personal);
           if (request.method === 'GET' && ['/api/track/model', '/api/track/photo'].includes(path)) {
-            const track = requireTrack(url.searchParams.get('track') ?? defaultSelection.track);
             const photo = path.endsWith('/photo');
+            const id = url.searchParams.get('track') ?? defaultSelection.track;
+            const resourcePhoto = photo && url.searchParams.get('resource') === '1';
+            const track = resourcePhoto ? trackById(id) : requireTrack(id);
+            if (!track) return reply(response, 404, { error: '未登记的赛道。' });
             const file = photo ? track.thumb : track.path;
             if (!file) return reply(response, 404, { error: '该赛道没有缩略图。' });
             const expected = url.searchParams.get('hash');
@@ -415,7 +458,17 @@ const app = await createServer({
           const policy = /^\/api\/runs\/([a-z0-9][a-z0-9_-]{0,100})\/((?:policy|evaluation)\.(?:onnx|json|zip)|keys\.json)$/i.exec(path);
           if (request.method === 'GET' && policy) {
             if (policy[2].toLowerCase() === 'keys.json') return reply(response, 200, await records.evaluationKeys(policy[1]));
-            return await sendFile(response, join(runs, policy[1], policy[2]),
+            const directory = join(runs, policy[1]);
+            const publication = publishedState(directory);
+            const selected = url.searchParams.get('generation') ?? publication?.latest ?? 'legacy';
+            const file = publishedFile(directory, policy[2], publication, selected);
+            response.setHeader('X-PPKDC-Publication', selected);
+            if (policy[2] === 'policy.json') {
+              const metadata = JSON.parse(await readFile(file, 'utf8'));
+              validatePolicyBundle(metadata);
+              return reply(response, 200, metadata);
+            }
+            return await sendFile(response, file,
               policy[2].endsWith('.json') ? 'application/json' : policy[2].endsWith('.zip') ? 'application/zip' : 'application/octet-stream');
           }
           const jobLog = /^\/api\/training\/([a-z0-9][a-z0-9_-]{0,100})\/log$/i.exec(path);
@@ -439,18 +492,23 @@ const app = await createServer({
             const omitted = await records.removedIds();
             const allJobs = [...jobs.list(omitted), ...remoteJobs()].sort((a, b) => b.name.localeCompare(a.name));
             const saved = allRuns.filter(run => sameSelection(run.config, selected));
+            const paired = pairedRanking(saved);
             const standings = buildStandings(allRuns, allJobs, gameRevision,
               [...await records.localFinishes(), ...await records.importedFinishes()], omitted);
-            const archive = new Map(allRuns.map(({ name, config, hasPolicy, candidate, baseline }) =>
-              [name, { name, ...config, hasPolicy, evaluationCount: candidate.length, baselineCount: baseline.length }]));
+            await Promise.all(standings.bestRaces.map(async race => {
+              if (race.recordId && !await records.replayable(race.recordId)) delete race.recordId;
+            }));
+            const archive = new Map(allRuns.map(({ name, config, hasPolicy, candidate, baseline, publication, courseReview }) =>
+              [name, { name, ...config, hasPolicy, publication, courseReview, evaluationCount: candidate.length, baselineCount: baseline.length }]));
             for (const model of jobs.models()) archive.set(model.name, { ...archive.get(model.name), ...model });
             return reply(response, 200, {
-              jobs: allJobs, ...standings,
+              jobs: allJobs, ...standings, recordRevision: records.revision(),
               archiveRuns: [...archive.values()],
-              runs: saved, champion: rankedChampion(saved), champions: championsByProtocol(saved),
+              runs: saved.map(run => ({ ...run, qualification: paired.decisions.get(run.name) })),
+              champion: rankedChampion(saved, paired), champions: championsByProtocol(saved, paired),
               workers: fleet.configured ? fleet.workers() : [], remoteEnabled: fleet.configured,
               migrationHeld: held(),
-              host: { cpus: availableParallelism(), freeBytes: freemem(), memoryBytes: totalmem() },
+              host: { cpus: availableParallelism(), freeBytes: freemem(), memoryBytes: totalmem(), compute: computeStatus },
             });
           }
           if (request.method === 'GET' && path === '/api/environment') {
@@ -485,19 +543,30 @@ const app = await createServer({
               return reply(response, 200, await receivePackage(request, path.endsWith('/restore')));
             }
             if (path.startsWith('/api/tuning/')) return reply(response, 409, { error: '该功能尚未开发完毕' });
+            if (path === '/api/records/retention') {
+              const retention = await readJson(request);
+              if (exporting || held()) return reply(response, 409, { error: '请先完成当前迁移操作。' });
+              return reply(response, 200, await records.setRetention(retention));
+            }
             if (path === '/api/records/remove' || path === '/api/models/remove') {
               const { id } = await readJson(request);
               if (exporting || held()) return reply(response, 409, { error: '请先完成当前迁移操作。' });
-              if (path === '/api/models/remove' && remoteJobs().some(job => sameModelId(job.resume, id) &&
-                ['queued', 'running', 'evaluating'].includes(job.status))) {
-                return reply(response, 409, { error: '该模型仍被训练节点使用。' });
-              }
-              const removed = path === '/api/records/remove' ? await records.remove(id) : jobs.removeModel(id);
+              const removed = path === '/api/records/remove' ? await records.remove(id) : await records.removeRun(id, name => {
+                if (diagnosticRuns.has(name.toLowerCase())) {
+                  throw Object.assign(new Error('正在使用该模型重测。'), { statusCode: 409 });
+                }
+                if (remoteJobs().some(job => sameModelId(job.resume, name) &&
+                  ['queued', 'running', 'evaluating'].includes(job.status))) {
+                  throw Object.assign(new Error('该模型仍被训练节点使用。'), { statusCode: 409 });
+                }
+                return jobs.removeModel(name);
+              });
               return reply(response, removed ? 200 : 404, removed ? { removed } : { error: '找不到所选项目。' });
             }
             const asset = /^\/api\/resources\/(tracks|vehicles)\/(enable|disable|import)$/.exec(path);
             if (asset || path === '/api/resources/container' || path === '/api/resources/native-assets') {
-              if (managingAssets || exporting || jobs.list().some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
+              if (managingAssets || exporting || diagnosticRuns.size ||
+                  jobs.list().some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
                 return reply(response, 409, { error: '请暂停训练并等待当前资源或迁移操作完成。' });
               }
               managingAssets = true;
@@ -525,8 +594,44 @@ const app = await createServer({
               return reply(response, 201, await receiveModel(request));
             }
             if (path === '/api/records') {
+              const input = await readJson(request, 30_000_000);
               if (exporting) return reply(response, 409, { error: '正在建立迁移快照。' });
-              return reply(response, 201, { ids: await records.save(await readJson(request, 30_000_000)) });
+              const batch = Array.isArray(input) ? input : [input];
+              if (!batch.length || batch.length > 100) throw new TypeError('每次导入 1 至 100 局。');
+              const prepared = await Promise.all(batch.map(prepareRaceImport));
+              if (exporting) return reply(response, 409, { error: '正在建立迁移快照。' });
+              const ids = await records.save(prepared);
+              return reply(response, 201, { ids, discarded: batch.length - ids.length });
+            }
+            if (path === '/api/records/retest') {
+              const { run, generation, scenario = 'standard-v1' } = await readJson(request);
+              if (!validRunName(run)) throw new TypeError('模型任务编号无效。');
+              const { requireScenario } = await import('./race-scenarios.mjs');
+              requireScenario(scenario);
+              const key = run.toLowerCase();
+              if (held() || exporting || managingAssets || diagnosticRuns.has(key)) {
+                return reply(response, 409, { error: '请等待当前重测、资源或迁移操作结束。' });
+              }
+              const directory = join(runs, run);
+              const index = publishedState(directory);
+              const selected = generation ?? index?.latest ?? 'legacy';
+              const source = publishedFile(directory, 'policy.zip', index, selected);
+              if (!existsSync(source)) return reply(response, 404, { error: '此任务没有可重测的模型封存。' });
+              diagnosticRuns.add(key);
+              try {
+                const { stdout } = await execute(python, [join(root, 'training', 'resample.py'), source,
+                  join(directory, 'records'), selected, scenario], {
+                  cwd: root, windowsHide: true, timeout: 300_000, maxBuffer: 64 * 1024,
+                });
+                const result = JSON.parse(stdout);
+                const id = 'local~' + run + '~' + result.record;
+                await records.sweep();
+                return reply(response, 201, { ...result, id: await records.replayable(id) ? id : null });
+              } catch (error) {
+                return reply(response, 422, { error: '无法重测 · ' + (error.stderr?.trim().split(/\r?\n/).at(-1) ?? error.message) });
+              } finally {
+                diagnosticRuns.delete(key);
+              }
             }
             const payload = await readJson(request);
             if (path === '/api/game-versions/select' || path === '/api/game-versions/install') {
@@ -552,25 +657,45 @@ const app = await createServer({
               }
               return reply(response, 200, await savePersonal(track, payload.ms));
             }
-            if (exporting && (path === '/api/training' || training || path === '/api/migration/activate')) {
+            const derive = /^\/api\/training\/([a-z0-9][a-z0-9_-]{0,100})\/derive$/i.exec(path);
+            if (exporting && (path === '/api/training' || training || derive || path === '/api/migration/activate')) {
               return reply(response, 409, { error: '正在建立迁移快照。' });
             }
             if (path === '/api/migration/activate') {
+              if (held()) {
+                const requested = requestedRevision();
+                if (requested !== gameRevision) {
+                  throw Object.assign(new Error('请先安装并启动迁移目录选定的游戏端版本 · ' + requested), { statusCode: 409 });
+                }
+                const unavailable = jobs.list().find(job => job.queued && job.versionReady && job.queueProblem);
+                if (unavailable) {
+                  throw Object.assign(new Error('暂无法启用恢复调度 · ' + unavailable.name + ' · ' + unavailable.queueProblem),
+                    { statusCode: 409 });
+                }
+              }
               await rm(migrationHold, { force: true });
               return reply(response, 200, { migrationHeld: false });
             }
-            if (held() && (path === '/api/training' || training?.[2] === 'resume')) {
+            if (held() && (path === '/api/training' || derive || training?.[2] === 'resume')) {
               return reply(response, 409, { error: '恢复目录的调度已暂停，请在确认源机已停派后启用调度。' });
+            }
+            if (derive) {
+              if (managingAssets) return reply(response, 409, { error: '正在准备训练资源。' });
+              if (payload.device === 'cuda' && !(await compute).cuda) throw new TypeError('本机 PyTorch 当前无可用 CUDA。');
+              return reply(response, 202, jobs.derive(derive[1], payload));
             }
             if (path === '/api/training' || training) {
               if (managingAssets) return reply(response, 409, { error: '正在准备训练资源。' });
+              if (!training && payload.device === 'cuda' && (payload.workerId || !(await compute).cuda)) {
+                throw new TypeError('当前训练电脑的 PyTorch 无可用 CUDA。');
+              }
               if (!training && payload.policyMode !== undefined && payload.policyMode !== 'full') {
                 throw new TypeError('新训练仅支持模型全控。');
               }
               if (!training && payload.workerId && !sameSelection(payload, defaultSelection)) {
                 throw new TypeError('多图车训练仅在本机可用。');
               }
-              if (!training && payload.workerId && (payload.targetRaces || payload.checkpointRaces || payload.automatic)) {
+              if (!training && payload.workerId && (payload.targetRaces || payload.checkpointRaces || payload.automatic || payload.course)) {
                 throw new TypeError('按局和固参自动训练目前使用本机训练槽。');
               }
               if (!training && payload.workerId && payload.customParameters !== undefined) {
@@ -586,9 +711,10 @@ const app = await createServer({
               exporting = true;
               try {
                 await writingPersonal;
+                await records.waitForWrites();
                 const file = 'ppkdc-' + Date.now() + '.zip';
                 const report = await migrate('export', join(migrations, file));
-                return reply(response, 200, { files: report.files, bytes: report.bytes,
+                return reply(response, 200, { format: report.format, files: report.files, bytes: report.bytes,
                   downloadList: report.downloadList, url: '/api/migration/download/' + file });
               } finally {
                 exporting = false;
@@ -608,6 +734,11 @@ const app = await createServer({
 });
 await app.listen();
 console.log('训练台 http://127.0.0.1:' + port + '/web/');
+function pruneRecords() {
+  if (!exporting && !held()) void records.sweep().catch(error => console.error('单局清理失败 · ' + error.message));
+}
+pruneRecords();
+setInterval(pruneRecords, 5000).unref();
 setInterval(() => {
   if (exporting || managingAssets || held()) return;
   try { jobs.advance(); } catch (error) { console.error(error.message); }

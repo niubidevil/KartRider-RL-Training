@@ -1,4 +1,9 @@
 export const recordFrameMs = 16;
+export const legacyPhysics = 'ppkdc-fixture-v1';
+export const originalPhysics = 'kartsim-vehicle-v1';
+export const orderedInputMap = 'ordered-edges-v1';
+export const startRuleFor = (physics, enabled) => !enabled ? 'disabled-v1'
+  : physics === originalPhysics ? 'command-first-v1' : 'boost-first-v1';
 export const actionMasks = new Map([[0, 1], [1, 2], [2, 4], [3, 8], [4, 16], [5, 32], [8, 64]]);
 
 // The terminal timeout is sampled at the end of a decision of up to 64 frames.
@@ -33,6 +38,9 @@ export function validateRecording(record) {
       !Number.isInteger(c.engineGrade) || c.engineGrade < 0 || c.engineGrade > 9 || c.speed !== 7 ||
       c.startSlot !== 0 || c.personalNitro !== true || c.resourceVersion !== 'p3553' || c.garageParts?.length || c.flyingPet ||
       !Array.isArray(record.edges) || record.edges.length > 800_000) throw new TypeError('按键记录的场景或格式不兼容。');
+  if (c.practice !== undefined && (!['mid', 'focus'].includes(c.practice?.kind) ||
+      !Number.isSafeInteger(c.practice.section) || c.practice.section < 0 ||
+      !Number.isSafeInteger(c.practice.seed) || c.practice.seed < 0)) throw new TypeError('练习起点字段无效。');
   let time = 0;
   for (const edge of record.edges) {
     if (!Array.isArray(edge) || edge.length !== 3 || !Number.isInteger(edge[0]) || edge[0] < time ||

@@ -1,5 +1,6 @@
 import { clock, get, raceClock } from './shared.mjs';
 import { selectionTitle } from './race-selection.mjs';
+import { page } from './pages.mjs';
 
 const running = new Set(['queued', 'running', 'pausing', 'evaluating']);
 const stateText = {
@@ -160,10 +161,11 @@ function evaluationCard(run, champion, index, windowSize, offset, drag) {
   return card;
 }
 
-export function initializeWorkbench(onSelect, onPause) {
+export function initializeWorkbench(onSelect, onPause, onAnalyze) {
   const trackFilter = get('data-track');
   const kartFilter = get('data-kart');
-  const matches = job => (!trackFilter.value || (job.track ?? 'village_R01') === trackFilter.value) &&
+  const matches = job => (page !== 'training-history' || !running.has(job.status)) &&
+    (!trackFilter.value || (job.track ?? 'village_R01') === trackFilter.value) &&
     (!kartFilter.value || String(job.kart ?? 373) === kartFilter.value);
   let jobs = [];
   let evaluations;
@@ -188,7 +190,8 @@ export function initializeWorkbench(onSelect, onPause) {
           total: job.episodes.length, completed: summarizeEpisodes(job.episodes).completed, fastestMs: summarizeEpisodes(job.episodes).best,
           crashes: job.episodes.reduce((sum, row) => sum + row.crashes, 0),
         } }));
-    cards.push(...[promoted, ...runs.filter(run => run !== promoted)].filter(run => run && matches(run.config) && !cards.some(card => card.name === run.name)));
+    cards.push(...[promoted, ...runs.filter(run => run !== promoted)].filter(run => run &&
+      matches({ ...run.config, status: jobs.find(job => job.name === run.name)?.status }) && !cards.some(card => card.name === run.name)));
     const championIndex = cards.findIndex(card => card.name === champion?.name);
     if (championIndex > 0) cards.unshift(cards.splice(championIndex, 1)[0]);
     const more = get('chart-more');
@@ -210,7 +213,8 @@ export function initializeWorkbench(onSelect, onPause) {
   function renderTasks() {
     const table = get('task-overview');
     const visible = jobs.filter(matches);
-    get('job-count').textContent = `${visible.length} / ${jobs.length} 个任务`;
+    const count = page === 'training-history' ? jobs.filter(job => !running.has(job.status)).length : jobs.length;
+    get('job-count').textContent = `${visible.length} / ${count} 个任务`;
     get('task-overview-empty').hidden = Boolean(visible.length);
     get('task-overview-empty').textContent = '暂无符合条件的训练任务。';
     table.hidden = !visible.length;
@@ -228,7 +232,16 @@ export function initializeWorkbench(onSelect, onPause) {
       const title = element('strong', displayTaskName(job.name), 'task-name');
       title.title = job.name;
       const from = job.resume ? '从 ' + job.resume : '从零开始';
-      row.insertCell().append(title, element('small', selectionTitle(job), 'task-source'));
+      const identity = element('div', undefined, 'task-row-identity');
+      const info = element('div');
+      const photo = element('img', undefined, 'task-row-photo');
+      photo.alt = '';
+      photo.loading = 'lazy';
+      photo.src = '/api/track/photo?track=' + encodeURIComponent(job.track ?? 'village_R01');
+      photo.onerror = () => { photo.hidden = true; };
+      info.append(title, element('small', selectionTitle(job), 'task-source'));
+      identity.append(photo, info);
+      row.insertCell().append(identity);
       row.insertCell().append(element('span', from), element('small', `${job.policyMode === 'full' ? '全控' : '规则调速'} · 种子 ${job.seed} · ${job.cores} 核`),
         element('small', `学习率 ${job.learningRate} · ${job.settings?.engineGrade ?? 5} 级引擎`));
       const state = element('span', stateText[job.status] ?? job.status, 'task-state');
@@ -265,6 +278,10 @@ export function initializeWorkbench(onSelect, onPause) {
       select.addEventListener('click', () => onSelect(job));
       const actions = row.insertCell();
       actions.append(select);
+      const analyze = element('button', '成绩分析');
+      analyze.type = 'button';
+      analyze.addEventListener('click', () => onAnalyze(job.name));
+      actions.append(analyze);
       if (canPauseTraining(job)) {
         const pause = element('button', '暂停');
         pause.type = 'button';
@@ -287,6 +304,14 @@ export function initializeWorkbench(onSelect, onPause) {
   }
 
   for (const filter of [trackFilter, kartFilter]) filter.addEventListener('change', () => { renderTasks(); renderCharts(); });
+  addEventListener('ppkdc-page', () => {
+    get('monitor-heading').textContent = page === 'training-history' ? '历史任务' : '训练进度';
+    get('monitor-subtitle').textContent = page === 'training-history'
+      ? '从已暂停、完成或失败的任务中查看成绩、回放和续训入口。' : '单场成绩 · 近 10 场中位 · 历史最快';
+    evaluationKey = undefined;
+    renderTasks();
+    renderCharts();
+  });
   get('toggle-curves').addEventListener('click', event => {
     panel.hidden = !panel.hidden;
     event.target.setAttribute('aria-pressed', String(!panel.hidden));
@@ -323,3 +348,4 @@ export function initializeWorkbench(onSelect, onPause) {
     renderCharts();
   };
 }
+export const courseTitle = course => ({ formal: '正式发车对照', foundation: '基础完赛', refinement: '圈速精修' })[course?.phase ?? course];

@@ -1,6 +1,7 @@
 import { selectionTitle } from './race-selection.mjs';
 import { sourceLabel } from './archive-view.mjs';
 import { clock, get, request } from './shared.mjs';
+import { originalPhysics } from '../web-sim/recording-format.mjs';
 
 export function initializeRaceRecords() {
   const select = get('race-record');
@@ -8,7 +9,7 @@ export function initializeRaceRecords() {
   const status = get('scene-status');
   const action = get('play-3d');
   const download = get('record-export');
-  const labels = { finished: '完赛', stalled: '停滞', timeout: '超时', incomplete: '未完赛', unverified: '来源成绩' };
+  const labels = { finished: '完赛', stalled: '停滞', timeout: '超时', incomplete: '未完赛', unverified: '待核对' };
   let offset = 0;
   let activeRun = '';
   let serial = 0;
@@ -20,8 +21,12 @@ export function initializeRaceRecords() {
     action.disabled = !row || Boolean(row.error);
     download.hidden = action.disabled;
     if (!row) return;
+    const physics = row.raceProtocol?.definition?.physics === originalPhysics ? '原车物理' : '旧夹具物理';
+    const origin = row.importInfo?.source === 'kartsim-train-reference' ? 'KartSim-Train 参考 · '
+      : row.importInfo?.source === 'unknown' ? '来源待核对 · ' : '';
+    const practice = row.configuration?.practice ? ' · 练习起点第 ' + row.configuration.practice.section + ' 段' : '';
     status.textContent = row.error ?? selectionTitle(row.configuration) + ' · ' +
-      (row.configuration.laps ?? '未知') + ' 圈 · ' + clock(row.durationMs) + ' · ' + labels[row.outcome];
+      (row.configuration.laps ?? '未知') + ' 圈 · 物理 ' + clock(row.durationMs) + ' · ' + labels[row.outcome] + ' · ' + origin + physics + practice;
     download.href = '/api/records/' + row.id;
     download.download = 'ppkdc-' + row.id.replaceAll('~', '-') + '.json';
   }
@@ -69,10 +74,11 @@ export function initializeRaceRecords() {
       const response = await request('/api/records', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: await item.text(),
       });
-      const { ids } = await response.json();
+      const { ids, discarded } = await response.json();
       offset = 0;
       activeRun = '';
-      await load(ids[0]);
+      await load(ids[0] ?? '');
+      if (discarded) status.textContent = '按单局保留设置，有 ' + discarded + ' 局未入库。';
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -97,9 +103,11 @@ export function initializeRaceRecords() {
     if (event.detail === 'live' && !records.length && !loading) void load();
   });
   addEventListener('ppkdc-archive-changed', ({ detail }) => {
-    if (detail.kind !== 'records') return;
+    if (detail.kind === 'models') {
+      if (activeRun === detail.id) { activeRun = ''; offset = 0; }
+      if (select.value.startsWith('local~' + detail.id + '~') || select.value.startsWith('legacy~' + detail.id + '~')) select.value = '';
+    } else if (detail.kind === 'records' && (!detail.id || select.value === detail.id)) select.value = '';
     records = [];
-    if (select.value === detail.id) select.value = '';
     if (document.documentElement.dataset.page === 'live') void load();
   });
   addEventListener('ppkdc-record-run', event => {

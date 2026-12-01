@@ -42,7 +42,7 @@ export async function inspectEnvironment(root, python, port) {
       }
       return row('Python 与 PPO', result.cpu === 1,
         'Python ' + result.python + ' · PyTorch ' + result.torch + ' · SB3 ' + result.ppo +
-        (result.cuda ? ' · 可用 CUDA，本项目当前选用 CPU' : ' · CPU 训练可用'));
+        (result.cuda ? ' · CPU 和 CUDA 训练可用' : ' · 当前运行时支持 CPU 训练'));
     } catch {
       return row('Python 与 PPO', false, '缺少可运行的 Python 或训练依赖。', 'tools/prepare-training.ps1');
     }

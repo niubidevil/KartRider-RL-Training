@@ -42,12 +42,19 @@ export function validateSettings(overrides = {}) {
         entries.every(n => Number.isFinite(n) && n >= rule?.min && n <= rule?.max && (rule.step || Number.isInteger(n)));
     if (!valid) throw new TypeError((rule?.label ?? key) + '超出支持范围。');
   }
-  if (settings.nSteps % settings.batchSize || settings.evaluationInterval % settings.nSteps) {
-    throw new TypeError('采样步数须能被批量大小整除，阶段评估间隔须与采样步数对齐。');
+  if (settings.nSteps % settings.batchSize || settings.evaluationInterval % settings.nSteps || settings.nSteps % settings.environments) {
+    throw new TypeError('采样步数须能被批量大小和环境数整除，阶段评估间隔须与采样步数对齐。');
   }
-  if (settings.earlyPatience && !settings.evaluationInterval) throw new TypeError('提前停止需要开启阶段评估。');
+  if ((settings.earlyPatience || settings.regressionPatience) && !settings.evaluationInterval) {
+    throw new TypeError('按评估结果停止需要开启阶段评估。');
+  }
+  if (settings.multiHeadActions && !settings.instant) throw new TypeError('五头动作需要开启瞬时加速键。');
   return settings;
 }
 
 export const contract = (settings, mode) => [settings.engineGrade, settings[mode === 'full' ? 'fullTicks' : 'speedTicks'],
-  mode === 'full' && settings.instant, settings.startBoost === true, settings.nitroInventory === true].join('/');
+  mode === 'full' && settings.instant, settings.startBoost === true, settings.nitroInventory === true,
+  ...(settings.originalVehicle ? ['original'] : []),
+  ...(mode === 'full' && settings.extendedObservation ? ['extended'] : []),
+  ...(mode === 'full' && settings.multiHeadActions ? ['multi'] : []),
+].join('/');

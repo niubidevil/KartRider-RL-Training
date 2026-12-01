@@ -9,6 +9,7 @@ import { setTimeout } from 'node:timers/promises';
 assert.equal(process.platform, 'win32');
 assert.ok(process.argv[2], 'Provide a new directory for the lock-screen evidence.');
 const dir = resolve(process.argv[2]);
+const readyOnly = process.argv.includes('--check-ready');
 await mkdir(dir);
 const state = join(dir, 'jobs');
 const soakLog = join(dir, 'baseline.jsonl');
@@ -67,6 +68,50 @@ async function openConsole() {
   return page;
 }
 
+async function reopenAndPause(minimumProgress) {
+  const page = await openConsole();
+  await page.getByRole('link', { name: /^当前任务/ }).click();
+  await page.locator(`[data-card-action="${name}:details"]`).click();
+  await page.waitForFunction(name => document.querySelector('#task-list').value === name, name);
+  const displayed = await page.locator('#job-status').textContent();
+  assert.ok(Number(displayed.match(/(\d+) \/ \d+ 步/)?.[1]) >= minimumProgress, displayed);
+  const paused = page.waitForResponse(response => response.url() === origin + '/api/training/' + name + '/pause');
+  await page.locator('#pause').click();
+  assert.equal((await paused).status(), 202);
+  const checkpoint = await until(async () => {
+    const current = await job();
+    return current?.status === 'paused' && current.recoverable && { progress: current.progress, recoverable: true };
+  }, 'The PPO checkpoint was not sealed at pause.');
+  return { displayed, checkpoint };
+}
+
+async function observeLock(initial) {
+  let firstLocked;
+  let lastLocked;
+  let lastTime;
+  const after = await until(async () => {
+    const session = await readSession();
+    if (!session || session.time === lastTime) return;
+    lastTime = session.time;
+    const current = await job();
+    assert.equal(current.pid, initial.pid);
+    assert.equal(current.status, 'running');
+    const sample = { ...session, observedAt: new Date().toISOString(), progress: current.progress,
+      sessionSeconds: current.sessionSeconds, pid: current.pid };
+    await appendFile(join(dir, 'combined.jsonl'), JSON.stringify(sample) + '\n');
+    if (session.state === 'locked') {
+      firstLocked ??= sample;
+      lastLocked = sample;
+    }
+    if (session.state === 'unlocked' && lastLocked) return sample;
+  }, 'No full lock and unlock cycle was observed before the deadline.', 300);
+
+  assert.ok(lastLocked.ticks > firstLocked.ticks && lastLocked.progress > firstLocked.progress,
+    'The baseline and PPO need more than one progress sample while Windows reports a locked session.');
+  assert.ok(Date.parse(lastLocked.sampleTime) > Date.parse(firstLocked.time), 'No new baseline write inside the locked interval.');
+  return { firstLocked, lastLocked, after, ...(await reopenAndPause(lastLocked.progress)) };
+}
+
 try {
   const service = launch(launcher, ['web-sim/server.mjs'], {
     env: { ...process.env, PPKDC_PORT: String(port), PPKDC_STATE_DIR: state, PPKDC_RUNS_DIR: join(dir, 'runs'),
@@ -106,41 +151,8 @@ try {
   await writeFile(join(dir, 'ready.json'), JSON.stringify({ name, baselineCpu, initial }, null, 2));
   console.log(`READY ${name} | browser closed | progress ${initial.progress}`);
 
-  let firstLocked;
-  let lastLocked;
-  let lastTime;
-  const after = await until(async () => {
-    const session = await readSession();
-    if (!session || session.time === lastTime) return;
-    lastTime = session.time;
-    const current = await job();
-    assert.equal(current.pid, initial.pid);
-    assert.equal(current.status, 'running');
-    const sample = { ...session, observedAt: new Date().toISOString(), progress: current.progress,
-      sessionSeconds: current.sessionSeconds, pid: current.pid };
-    await appendFile(join(dir, 'combined.jsonl'), JSON.stringify(sample) + '\n');
-    if (session.state === 'locked') {
-      firstLocked ??= sample;
-      lastLocked = sample;
-    }
-    if (session.state === 'unlocked' && lastLocked) return sample;
-  }, 'No full lock and unlock cycle was observed before the deadline.', 300);
-
-  assert.ok(lastLocked.ticks > firstLocked.ticks && lastLocked.progress > firstLocked.progress,
-    'The baseline and PPO need more than one progress sample while Windows reports a locked session.');
-  assert.ok(Date.parse(lastLocked.sampleTime) > Date.parse(firstLocked.time), 'No new baseline write inside the locked interval.');
-  const afterPage = await openConsole();
-  await afterPage.waitForFunction(name => document.querySelector('#task-list').value === name, name);
-  const displayed = await afterPage.locator('#job-status').textContent();
-  assert.ok(Number(displayed.match(/(\d+) \/ \d+ 步/)?.[1]) >= lastLocked.progress, displayed);
-  const paused = afterPage.waitForResponse(response => response.url() === origin + '/api/training/' + name + '/pause');
-  await afterPage.locator('#pause').click();
-  assert.equal((await paused).status(), 202);
-  const checkpoint = await until(async () => {
-    const current = await job();
-    return current?.status === 'paused' && current.recoverable && { progress: current.progress, recoverable: true };
-  }, 'The PPO checkpoint was not sealed at pause.');
-  const report = { name, baselineCpu, initial, firstLocked, lastLocked, after, displayed, checkpoint };
+  const observed = readyOnly ? await reopenAndPause(initial.progress) : await observeLock(initial);
+  const report = { name, baselineCpu, initial, readyOnly, ...observed };
   await writeFile(join(dir, 'result.json'), JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));
 } finally {

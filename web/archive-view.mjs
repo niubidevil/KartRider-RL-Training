@@ -1,7 +1,10 @@
 import { get, clock, post, request } from './shared.mjs';
 import { selectionTitle } from './race-selection.mjs';
+import { courseTitle } from './workbench.mjs';
 
-export const sourceLabel = (stage, id = '') => id.startsWith('import~') && stage !== 'practice' ? '导入单局' : id.includes('~probe-') ? '阶段测跑' : ({
+export const sourceLabel = (stage, id = '') => stage === 'reference' ? '参考按键'
+  : stage === 'diagnostic' ? '模型重测' : id.startsWith('import~') && stage !== 'practice' ? '导入单局'
+  : id.includes('~probe-') ? '阶段测跑' : ({
   training: '训练采样', evaluation: '模型评估', baseline: '规则基线', practice: '现场练习', import: '导入单局',
 })[stage] ?? '本机记录';
 
@@ -16,6 +19,10 @@ export function initializeArchive() {
   const cancel = get('archive-confirm-cancel');
   const confirmDelete = get('archive-confirm-delete');
   const dialogError = get('archive-confirm-error');
+  const retentionLimit = get('retention-limit');
+  const retentionFinished = get('retention-finished');
+  const retentionSave = get('retention-save');
+  const retentionStatus = get('retention-status');
   const download = get('archive-export');
   const prev = get('archive-prev');
   const next = get('archive-next');
@@ -28,6 +35,8 @@ export function initializeArchive() {
   let selectedState = '';
   let visible = false;
   let pending;
+  let retention;
+  let recordRevision;
   const node = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
 
   function controls() {
@@ -36,16 +45,16 @@ export function initializeArchive() {
     download.href = '/api/models/' + encodeURIComponent(model.value);
     const active = ['queued', 'running', 'evaluating', 'pausing'].includes(item?.status);
     const hasModel = item?.hasModel || item?.hasPolicy || item?.recoverable;
-    remove.disabled = !hasModel || active;
+    remove.disabled = !item || active;
     removalHint.textContent = !item ? '选择模型后可删除。' : active
-      ? '任务停止后可删除模型。' : !hasModel ? '这项任务只保留赛局与历史。' : '';
+      ? '任务停止后可删除模型。' : !hasModel ? '训练历史' : '';
   }
   function filterModels(keep = model.value) {
     const options = [...models.values()].filter(item => (!track.value || (item.track ?? 'village_R01') === track.value) &&
       (!kart.value || String(item.kart ?? 373) === kart.value));
     options.sort((a, b) => b.name.localeCompare(a.name));
     model.replaceChildren(new Option('全部单局记录', ''), ...options.map(item =>
-      new Option(selectionTitle(item) + ' · ' + item.name, item.name)));
+      new Option([selectionTitle(item), item.name, courseTitle(item.course)].filter(Boolean).join(' · '), item.name)));
     model.value = options.some(item => item.name === keep) ? keep : '';
   }
 
@@ -95,24 +104,68 @@ export function initializeArchive() {
 
   function ask(kind, id, message) {
     pending = { kind, id };
+    const label = kind === 'retention' ? '确认保存并清理' : '确认删除';
+    get('archive-confirm-title').textContent = label;
+    confirmDelete.textContent = label;
     get('archive-confirm-detail').textContent = message;
     dialogError.hidden = true;
     dialog.showModal();
   }
   cancel.onclick = () => dialog.close();
   dialog.addEventListener('cancel', event => { if (confirmDelete.disabled) event.preventDefault(); });
+
+  function showRetention(settings) {
+    retention = settings;
+    retentionLimit.value = settings.maxRecords ?? '';
+    retentionFinished.checked = settings.finishedOnly;
+    retentionSave.disabled = false;
+  }
+  async function saveRetention(settings) {
+    retentionSave.disabled = true;
+    try {
+      const result = await post('/api/records/retention', settings);
+      showRetention(result);
+      retentionStatus.textContent = result.cleanupError ? '设置已保存，清理未完成，服务将重试。' :
+        result.removed ? '设置已保存，已清理 ' + result.removed + ' 条单局记录。' : '设置已保存。';
+      offset = 0;
+      dispatchEvent(new CustomEvent('ppkdc-archive-changed', { detail: { kind: 'records' } }));
+      await load();
+    } finally { retentionSave.disabled = false; }
+  }
+  get('archive-retention').onsubmit = async event => {
+    event.preventDefault();
+    const settings = { maxRecords: retentionLimit.value === '' ? null : retentionLimit.valueAsNumber,
+      finishedOnly: retentionFinished.checked };
+    const tighter = settings.finishedOnly && !retention.finishedOnly || settings.maxRecords !== null &&
+      (retention.maxRecords === null || settings.maxRecords < retention.maxRecords);
+    if (tighter) {
+      ask('retention', settings, '保存后会删除全库中不符合新规则的单局回放，并自动清理后续记录。');
+      return;
+    }
+    try { await saveRetention(settings); } catch (error) { retentionStatus.textContent = error.message; }
+  };
   confirmDelete.onclick = async () => {
     if (!pending) return;
     const { kind, id } = pending;
     cancel.disabled = confirmDelete.disabled = true;
     dialogError.hidden = true;
     try {
+      if (kind === 'retention') {
+        await saveRetention(id);
+        dialog.close();
+        pending = undefined;
+        return;
+      }
       await post('/api/' + kind + '/remove', { id });
-      if (kind === 'models' && models.has(id)) Object.assign(models.get(id), { recoverable: false, hasPolicy: false, hasModel: false });
+      if (kind === 'models') {
+        models.delete(id);
+        filterModels();
+        offset = 0;
+      }
       controls();
       dialog.close();
       pending = undefined;
-      actionStatus.textContent = kind === 'models' ? '模型已删除。' : '单局记录已删除。';
+      actionStatus.textContent = kind === 'models' ? '模型及关联数据已删除。' : '单局记录已删除。';
       dispatchEvent(new CustomEvent('ppkdc-archive-changed', { detail: { kind, id } }));
       await load();
     } catch (error) {
@@ -121,7 +174,7 @@ export function initializeArchive() {
     } finally { cancel.disabled = confirmDelete.disabled = false; }
   };
   remove.onclick = () => {
-    if (model.value) ask('models', model.value, '删除模型「' + model.value + '」？关联的赛局和训练历史会保留。');
+    if (model.value) ask('models', model.value, '删除「' + model.value + '」的模型、训练任务、日志和单局记录？');
   };
   model.onchange = () => { offset = 0; actionStatus.textContent = ''; controls(); void load(); };
   for (const filter of [track, kart]) filter.addEventListener('change', () => { filterModels(); model.onchange(); });
@@ -134,7 +187,7 @@ export function initializeArchive() {
   });
   prev.onclick = () => { offset = Math.max(0, offset - 100); void load(); };
   next.onclick = () => { offset += 100; void load(); };
-  addEventListener('ppkdc-archive-status', ({ detail: { jobs, archiveRuns } }) => {
+  addEventListener('ppkdc-archive-status', ({ detail: { jobs, archiveRuns, recordRevision: currentRevision } }) => {
     models = new Map(archiveRuns.map(item => [item.name, item]));
     for (const item of jobs.filter(job => !job.remote)) models.set(item.name, { ...models.get(item.name), ...item });
     const names = [...models.keys()].sort().reverse();
@@ -150,10 +203,17 @@ export function initializeArchive() {
       selectedState = state;
       if (visible) void load();
     }
+    if (recordRevision !== currentRevision) {
+      recordRevision = currentRevision;
+      if (visible) void load();
+    }
     controls();
   });
   addEventListener('ppkdc-page', ({ detail }) => {
     visible = detail === 'data';
-    if (visible) void load();
+    if (!visible) return;
+    void load();
+    if (!retention) void request('/api/records/retention').then(response => response.json()).then(showRetention)
+      .catch(error => { retentionStatus.textContent = error.message; });
   });
 }

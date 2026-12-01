@@ -93,7 +93,7 @@ try {
   await page.locator('#data-track').selectOption('village_R01');
   await page.locator('#data-kart').selectOption('373');
   await page.getByRole('button', { name: '查看任务 ' + task }).click();
-  await visit('training-manual');
+  await page.waitForFunction(() => ['training-current', 'training-history'].includes(document.documentElement.dataset.page));
   assert.equal(await page.locator('#task-list').inputValue(), task);
   assert.equal(await page.locator('#step-rate').textContent(), '128.0 步/秒');
   assert.equal(await page.locator('#session-time').textContent(), '2.0 秒');

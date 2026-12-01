@@ -58,9 +58,12 @@ async function browserPages() {
     await page.goto(origin + '/web/');
     await page.waitForFunction(() => !document.querySelector('#kart-select').disabled);
     await page.waitForFunction(() => document.querySelector('#host-resources').textContent.includes('可用内存'));
+    assert.equal(await page.locator('.monitor-panel').isVisible(), false);
+    assert.equal(await page.locator('#current-stage').count(), 0);
+    assert.equal(await page.getByRole('link', { name: '实机回放', exact: true }).first().isVisible(), true);
     for (const width of [320, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 900 });
-      for (const route of ['overview', 'training-manual', 'training-fixed', 'training-llm', 'data',
+      for (const route of ['overview', 'training-manual', 'training-fixed', 'training-current', 'training-history', 'training-llm', 'data',
         'resources-client', 'resources-tracks', 'resources-vehicles', 'settings', 'live']) {
         await page.evaluate(hash => { location.hash = hash; }, route);
         await page.waitForFunction(expected => document.documentElement.dataset.page === expected, route);
@@ -72,6 +75,31 @@ async function browserPages() {
         }
       }
     }
+    const maps = await api('/api/resources?type=tracks');
+    assert.equal(new Set(maps.map(row => row.id.toLowerCase())).size, maps.length);
+    assert.ok(maps.some(row => row.id === 'village_R01' && row.theme === 'village'));
+    assert.ok(!maps.some(row => row.id === 'facelift_village_R01'));
+    await page.goto(origin + '/web/#resources-tracks');
+    await page.getByRole('heading', { name: '地图汇总' }).waitFor();
+    await page.getByRole('button', { name: /^城镇 / }).click();
+    await page.getByRole('heading', { name: '城镇', exact: true }).waitFor();
+    await page.getByRole('searchbox', { name: '按名称或编号查找地图' }).fill('village_R01');
+    const town = page.locator('[data-resource-id="village_R01"]');
+    await town.locator('.resource-preview[data-loaded]').waitFor();
+    await page.getByRole('combobox', { name: '按赛制筛选' }).selectOption('item');
+    await page.getByText('没有符合条件的地图。', { exact: true }).waitFor();
+    assert.ok(await page.locator('.resource-browser').evaluate(board => {
+      const [left, right] = board.children;
+      return left.getBoundingClientRect().right < right.getBoundingClientRect().left;
+    }));
+    await page.goto(origin + '/web/#resources-vehicles');
+    await page.getByRole('heading', { name: '车型汇总' }).waitFor();
+    await page.getByRole('button', { name: /^8代半 HT\+ / }).press('Enter');
+    await page.getByRole('heading', { name: '8代半 HT+', exact: true }).waitFor();
+    await page.getByRole('searchbox', { name: '按名称或编号查找车型' }).fill('正义');
+    await page.locator('[data-resource-id="373"]').waitFor();
+    await page.getByRole('link', { name: '实机回放', exact: true }).first().click();
+    await page.getByRole('heading', { name: '实机回放', exact: true }).waitFor();
     await page.getByRole('link', { name: '训练', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('#training [type=submit]').disabled);
     assert.equal(await page.locator('#race-target').isVisible(), true);
@@ -80,6 +108,20 @@ async function browserPages() {
     assert.equal(await page.locator('#step-target').getAttribute('type'), 'range');
     assert.equal(await page.locator('#step-target').isVisible(), true);
     await page.locator('#track-photo-catalog').waitFor();
+    assert.equal(await page.locator('#course-picker').evaluate(picker => picker.open), false);
+    if (process.env.PPKDC_DESK_QA_DIR) {
+      await page.locator('#desk-kart-photo').waitFor({ timeout: 15_000 }).catch(() => {});
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.screenshot({ path: join(process.env.PPKDC_DESK_QA_DIR, 'new-task-desktop.png') });
+      await page.setViewportSize({ width: 390, height: 850 });
+      await page.screenshot({ path: join(process.env.PPKDC_DESK_QA_DIR, 'new-task-mobile.png') });
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
+    const trackChoice = page.getByLabel('更换赛道', { exact: true });
+    await trackChoice.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#course-picker').evaluate(picker => picker.open), true);
+    await page.keyboard.press('Space');
     assert.equal(await page.locator('#course-picker').evaluate(picker => picker.open), false);
     assert.equal(await page.locator('#player-options').isVisible(), true);
     assert.equal(await page.locator('#training-settings').isVisible(), false);
@@ -153,9 +195,12 @@ async function browserPages() {
     const automatic = { name: 'ui-automatic', automatic: true, targetRaces: 10, status: 'evaluating', progress: 96,
       completedRaces: 14, sealedRaces: 10, steps: 256, completedSegments: 1, segmentProgress: 4,
       track: 'village_R01', kart: 373, seed: 17, cores: 1, policyMode: 'full', learningRate: 0.0003, episodes: [], recoverable: true };
+    const history = { ...automatic, name: 'ui-history', status: 'complete', resume: 'ui-parent', automatic: false,
+      episodes: [{ steps: 64, outcome: 'stalled', timeMs: 9900, distance: 147, crashes: 1 }],
+      replays: { farthest: { id: 'local~ui-history~train-000000000064-aaaaaaaa', outcome: 'stalled', timeMs: 9900, distance: 147 } } };
     await page.route('**/api/status?*', async route => {
       const response = await route.fetch();
-      await route.fulfill({ response, json: { ...await response.json(), jobs: [automatic] } });
+      await route.fulfill({ response, json: { ...await response.json(), jobs: [automatic, history] } });
     });
     let pauseRequest, resumeRequest;
     await page.route('**/api/training/ui-automatic/pause', route => {
@@ -168,6 +213,15 @@ async function browserPages() {
       automatic.status = 'queued';
       return route.fulfill({ status: 202, json: {} });
     });
+    await page.getByRole('link', { name: /^当前任务/ }).click();
+    const cards = page.locator('#current-job-cards');
+    await cards.getByText('ui-automatic', { exact: true }).waitFor();
+    if (process.env.PPKDC_DESK_QA_DIR) await page.screenshot({ path: join(process.env.PPKDC_DESK_QA_DIR, 'current-task-desktop.png') });
+    assert.equal(await cards.getByText('ui-history', { exact: true }).count(), 0);
+    await cards.getByRole('button', { name: '成绩分析' }).click();
+    await page.getByRole('dialog', { name: '成绩分析' }).waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.getByRole('dialog', { name: '成绩分析' }).isVisible(), false);
     await page.locator('#job-status').filter({ hasText: /已保存 1 段 · 当前段 4 \/ 10 局 · 累计 14 局/ }).waitFor();
     assert.equal(await page.locator('#progress').evaluate(meter => meter.value), 0.4);
     await page.locator('#pause').click();
@@ -177,6 +231,20 @@ async function browserPages() {
     await page.locator('#continue').click();
     await page.locator('#job-status').filter({ hasText: /待领取/ }).waitFor();
     assert.deepEqual(resumeRequest, {});
+    await page.getByRole('link', { name: '历史任务', exact: true }).click();
+    const taskTable = page.locator('#task-overview');
+    await taskTable.getByText('ui-history', { exact: true }).waitFor();
+    assert.equal(await taskTable.getByText('ui-automatic', { exact: true }).count(), 0);
+    await taskTable.getByRole('button', { name: '成绩分析' }).click();
+    const analysis = page.getByRole('dialog', { name: '成绩分析' });
+    const farthest = analysis.getByRole('button', { name: '最远未完赛 · 147 米' });
+    await farthest.waitFor();
+    await analysis.getByText('任务继承链').click();
+    assert.match(await analysis.locator('#analysis-lineage').textContent(), /ui-parent · 来源任务不在本机/);
+    await page.route('**/api/records/local~ui-history~train-000000000064-aaaaaaaa', route => route.fulfill({ status: 200, json: {} }));
+    await farthest.click();
+    await page.waitForFunction(() => location.hash === '#live');
+    await page.getByRole('link', { name: '训练', exact: true }).click();
     await page.getByRole('link', { name: 'LLM 调参', exact: true }).click();
     assert.equal(await page.getByText('该功能尚未开发完毕', { exact: true }).isVisible(), true);
     assert.deepEqual(errors, []);

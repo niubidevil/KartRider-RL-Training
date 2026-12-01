@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { validRunName } from './jobs.mjs';
+import { publishedFile } from './publication.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const destination = new URL(process.env.PPKDC_WORKER_URL ?? 'http://127.0.0.1:8794');
@@ -47,7 +48,7 @@ async function start(job) {
   const current = { job, output, progress: 0, phase: 'running', message: '' };
   task = current;
   console.log('训练任务 ' + job.name);
-  if (existsSync(join(output, 'evaluation.json'))) {
+  if (existsSync(publishedFile(output, 'evaluation.json'))) {
     current.phase = 'publish';
     return;
   }
@@ -106,7 +107,7 @@ while (true) {
     }
     if (task?.phase === 'publish') {
       const artifact = Object.fromEntries(await Promise.all(files.map(async name => [
-        name, (await readFile(join(task.output, name))).toString('base64'),
+        name, (await readFile(name === 'checkpoint.zip' ? join(task.output, name) : publishedFile(task.output, name))).toString('base64'),
       ])));
       await request('/publish', { ...lease(task), artifact });
       console.log('结果已送达 ' + task.job.name);

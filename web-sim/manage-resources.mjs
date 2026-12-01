@@ -10,13 +10,14 @@ import { RhoReader } from '../.runtime/KartSim-main/client/src/codecs/rho.ts';
 import { scanRhoArchiveIndex } from '../.runtime/KartSim-main/client/src/codecs/rho-index-scan.ts';
 import { unzipSync } from '../.runtime/KartSim-main/client/node_modules/fflate/esm/index.mjs';
 import { bundledVehicleSpecCatalog } from '../.runtime/KartSim-main/client/src/physics/bundled.ts';
+import { attribute, decodeBinaryXml } from '../.runtime/KartSim-main/client/src/codecs/binary-xml.ts';
+import { EXTRA_TRACK_CATEGORIES } from '../.runtime/KartSim-main/client/src/resources/extra-tracks.ts';
+import { THEME_TITLES } from '../.runtime/KartSim-main/client/src/resources/resource-groups.ts';
 import { allTracks, allVehicles, defaultSelection, trackById, vehicleById, trackAvailability, vehicleAvailability } from './race-catalog.mjs';
 import { createRace, decodeSelectedTrack } from './kartsim.mjs';
 import { loadNodeRoad } from './load-node.mjs';
-import { archiveReader } from './archive-files.mjs';
-import { gameRevision, gameRoot } from './game-version.mjs';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { archiveReader, loadOriginalLibrary } from './archive-files.mjs';
+import { gameRevision } from './game-version.mjs';
 import { upstreamAssetBytes } from './original-resources.mjs';
 import { assetPresent, assetsManifest, hashValue, installedAsset, needsResourceCheck, registry, resourceFile, resourceId,
   trackFiles, vehicleFiles, vehicleIdentity, writeRegistry } from './resource-state.mjs';
@@ -26,38 +27,75 @@ const groups = {
   vehicles: { list: allVehicles, get: value => vehicleById(Number(value)), dependencies: vehicleFiles,
     availability: vehicleAvailability },
 };
-function readDuplicateGroups() {
-  try {
-    const { groups } = JSON.parse(readFileSync(join(gameRoot, 'client/src/resources/track-duplicates.json'), 'utf8'));
-    return Array.isArray(groups) ? groups : [];
-  } catch (error) {
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return [];
-    throw error;
-  }
-}
-const duplicateGroups = readDuplicateGroups();
-const canonicalTracks = new Map(duplicateGroups.flatMap(group =>
-  [group.canonicalId, ...group.aliasIds].map(id => [id.toLowerCase(), group.canonicalId])));
 const assetRepository = process.env.PPKDC_ASSET_GITHUB ?? 'kbl13350/KartSim';
 const assetRef = process.env.PPKDC_ASSET_GITHUB_REF ?? gameRevision;
+let trackPicker;
 
 function group(type) {
   if (!Object.hasOwn(groups, type)) throw new TypeError('未知的资源类型。');
   return groups[type];
 }
 
-export function listManagedResources(type) {
+async function loadTrackPicker() {
+  const library = await loadOriginalLibrary();
+  const metadata = await library.trackMetadataCatalog();
+  if (!metadata.length) {
+    library.trackMetadataPromise = undefined;
+    throw new RangeError('无法读取原版选图目录，请先在环境页准备游戏端基础资源。');
+  }
+  const tracks = await library.timeAttackTrackCatalog();
+  const config = library.canonicalCandidates('dialog2_/selectTrackEx/config@cn.bml')
+    .find(file => file.sourceName.toLowerCase() === 'dialog2_selecttrackex.rho');
+  const themeOrder = config && assetPresent(config.sourceName)
+    ? decodeBinaryXml(await config.bytes()).children.find(node => node.name === 'themeTabOrder')?.children
+      .map(node => attribute(node, 'id')) ?? [] : [];
+  const themes = [...new Set([...themeOrder, ...tracks.map(track => track.theme)])];
+  return { tracks, themes };
+}
+
+async function pickerTracks() {
+  trackPicker ??= loadTrackPicker().catch(error => { trackPicker = undefined; throw error; });
+  const { tracks, themes } = await trackPicker;
+  const catalog = new Map(allTracks().map(track => [track.id.toLowerCase(), track]));
+  const original = tracks.map(choice => {
+    const { id, title, theme, gameType, difficulty, resourceCategory } = choice;
+    const item = catalog.get(id.toLowerCase());
+    return { item, fields: { id: item?.id ?? id, title, theme, themeTitle: THEME_TITLES[theme] ?? theme,
+      themeOrder: themes.indexOf(theme), gameType, difficulty, resourceCategory,
+      resourceCategoryTitle: EXTRA_TRACK_CATEGORIES[resourceCategory] } };
+  });
+  return [...original, ...Object.values(registry().tracks).map(item => ({ item, fields: {
+    theme: 'custom', themeTitle: '自定义地图', themeOrder: themes.length, gameType: item.mode,
+  } }))];
+}
+
+async function pickerVehicles() {
+  const library = await loadOriginalLibrary();
+  const definitions = await library.itemTableGarageDefinitions().catch(() => {
+    library.garageDefinitionsPromise = undefined;
+    return [];
+  });
+  const vehicles = new Map(definitions.filter(row => row.kind === 'kart').map(row => [row.itemId, row]));
+  return allVehicles().map(item => {
+    const definition = vehicles.get(item.id);
+    return { item, fields: { engineGrade: definition?.engineGrade, kartType: definition?.kartType } };
+  });
+}
+
+export async function listManagedResources(type) {
   const methods = group(type);
-  return methods.list().map(item => {
+  const rows = type === 'tracks' ? await pickerTracks() : await pickerVehicles();
+  return rows.map(({ item, fields }) => {
+    if (!item) return { ...fields, reason: '本版地图尚未通过 PPKDC 资源适配。', manageable: false,
+      ready: false, missing: [], files: [], bytes: 0, installedBytes: 0 };
     const files = methods.dependencies(item);
     const missing = files.filter(name => !assetPresent(name));
     const bytesOf = set => set.reduce((sum, name) => sum + (assetsManifest().get(name)?.size ?? 0), 0);
     const reason = methods.availability(item);
     return {
-      id: item.id, title: item.title, laps: item.laps, custom: Boolean(item.custom), reason,
+      id: item.id, title: item.title, laps: item.laps, custom: Boolean(item.custom), reason, ...fields,
       ...(type === 'vehicles' ? { contentHash: vehicleIdentity(item) } : {}),
-      ...(type === 'tracks' && !item.custom ? { canonical: canonicalTracks.get(item.id.toLowerCase()),
-        sourceKey: [item.archive, item.path, item.mode, item.laps, item.practice].join('/') } : {}),
+      ...(type === 'tracks' ? { photo: Boolean(item.thumb && (item.custom ? !reason : item.archive)) } : {}),
       blocked: registry().blocked[type].includes(item.id),
       needsCheck: needsResourceCheck(type, item, files),
       ready: !reason && missing.length === 0, missing, files,

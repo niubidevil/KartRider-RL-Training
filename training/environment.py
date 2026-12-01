@@ -8,6 +8,7 @@ import subprocess
 
 import gymnasium as gym
 import numpy as np
+from curriculum import practice_for
 from settings import DEFAULTS, validated
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +21,7 @@ TICKS_PER_ACTION = 16
 FULL_ACTIONS = tuple(left_right | pedals | drift | boost for left_right, pedals, drift, boost in product(
     (0, 1, 2, 3), (0, 4, 8), (0, 16), (0, 32)
 ))
+ACTION_HEADS = (4, 3, 2, 2, 2)
 TRAINING_CRUISES = (142, 148, 152, 158)
 EVALUATION_CRUISES = (144, 150, 156)
 QUALIFICATION_CRUISES = tuple(
@@ -27,28 +29,44 @@ QUALIFICATION_CRUISES = tuple(
 )
 
 
+def worker_settings(settings):
+    return {**settings, **({"physics": "kartsim-vehicle-v1"} if settings["originalVehicle"] else {})}
+
+
 class KartSimEnvironment(gym.Env):
-    def __init__(self, timeout_ms=None, mode="speed", track=DEFAULT_TRACK, kart=DEFAULT_KART, settings=None, capture=False):
+    def __init__(self, timeout_ms=None, mode="speed", track=DEFAULT_TRACK, kart=DEFAULT_KART, settings=None, capture=False,
+                 course=None, batch=None, slot=0):
         if mode not in ("speed", "full"):
             raise ValueError(f"Unknown control mode {mode!r}")
         self.mode = mode
         self.track = track
         self.kart = kart
         self.settings = validated(settings)
+        self.course = course
         self.capture_episodes = capture
         full = mode == "full"
+        self.multi_head = full and self.settings['multiHeadActions']
+        self.extended_observation = full and self.settings['extendedObservation']
         self.full_actions = FULL_ACTIONS + (tuple(mask | 64 for mask in FULL_ACTIONS) if self.settings['instant'] else ())
         self.ticks = self.settings['fullTicks' if full else 'speedTicks']
-        self.action_space = gym.spaces.Discrete(len(self.full_actions) if full else len(OFFSETS))
-        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (12 if full else 4,), np.float32)
+        self.action_space = (gym.spaces.MultiDiscrete(ACTION_HEADS) if self.multi_head
+                             else gym.spaces.Discrete(len(self.full_actions) if full else len(OFFSETS)))
+        dimensions = 27 if self.extended_observation else 12 if full else 4
+        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (dimensions,), np.float32)
         self.timeout_ms = timeout_ms if timeout_ms is not None else self.settings['timeoutSeconds'] * 1000
+        self.batch = batch
+        self.slot = slot
+        self.prefetched = None
+        self.worker = None
+        if batch is not None:
+            return
         self.worker = subprocess.Popen(
             [
                 "node",
                 "--no-warnings",
                 "--import", (CLIENT / "src/physics/node-raw-test-hook.mjs").as_uri(),
                 "--import", (CLIENT / "node_modules/tsx/dist/loader.mjs").as_uri(),
-                str(ROOT / "web-sim/worker.mjs"), track, str(kart), json.dumps(self.settings),
+                str(ROOT / "web-sim/worker.mjs"), track, str(kart), json.dumps(worker_settings(self.settings)),
             ],
             cwd=ROOT,
             env={**os.environ, "PPKDC_GAME_REVISION": GAME_REVISION},
@@ -59,11 +77,21 @@ class KartSimEnvironment(gym.Env):
             if os.name == "nt" else 0,
         )
 
+    def command(self, operation, **inputs):
+        return {"operation": operation, "cruise": getattr(self, "cruise", 150), "full": self.mode == "full", **inputs}
+
     def request_frame(self, operation, **inputs):
+        if self.prefetched is not None:
+            expected, response = self.prefetched
+            self.prefetched = None
+            if operation != expected:
+                raise RuntimeError("The batch response was consumed by a different operation.")
+            return response
+        request = self.command(operation, **inputs)
+        if self.batch is not None:
+            return self.batch.request([(self.slot, request)])[0]
         try:
-            self.worker.stdin.write(json.dumps({
-                "operation": operation, "cruise": getattr(self, 'cruise', 150), "full": self.mode == "full", **inputs,
-            }) + "\n")
+            self.worker.stdin.write(json.dumps(request) + "\n")
             self.worker.stdin.flush()
         except OSError as error:
             raise RuntimeError("KartSim worker closed its input pipe") from error
@@ -82,6 +110,9 @@ class KartSimEnvironment(gym.Env):
         self.race_mode = frame["raceMode"]
         self.track_hash = frame["trackHash"]
         self.kart_hash = frame["kartHash"]
+        if "raceProtocol" in frame:
+            self.race_protocol = frame["raceProtocol"]
+            self.policy_protocol = frame["policyProtocol"]
 
     def _request(self, operation, **inputs):
         frame = self.request_frame(operation, **inputs, capture=self.capture)
@@ -94,6 +125,8 @@ class KartSimEnvironment(gym.Env):
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
+        if seed is not None:
+            self.action_space.seed(seed)
         options = options or {}
         self.cruise = options.get("cruise")
         if self.cruise is None:
@@ -104,27 +137,48 @@ class KartSimEnvironment(gym.Env):
         self.episode_timeout = DEFAULTS['timeoutSeconds'] * 1000 if options.get('qualification') else self.timeout_ms
         self.best_distance = 0
         self.progress_time = 0
+        self.scenario = options.get("scenario")
+        self.practice = options.get("practice")
+        if "practice" not in options and not self.scenario and not options.get("qualification"):
+            self.practice = practice_for(self.course, self.np_random)
         self.actions = []
         self.episode_reward = 0.0
         self.reward_components = dict.fromkeys(('progress', 'time', 'crash', 'finish', 'stall', 'drift', 'nitro', 'instant'), 0.0)
-        return self._request("reset"), {}
+        if self.course:
+            self.reward_components['shortcut'] = 0.0
+        reset_options = {key: value for key, value in (("scenario", self.scenario), ("practice", self.practice))
+                         if value is not None}
+        observation = self._request("reset", **reset_options)
+        self.practice = self.state.get("practice")
+        if self.scenario is not None or self.practice is not None:
+            self.best_distance = self.state["distance"]
+            self.progress_time = self.state["timeMs"]
+        return observation, {}
 
     def step(self, action):
         if not self.action_space.contains(action):
             raise ValueError(f"Unsupported speed action {action!r}")
-        return self._step(int(action))
+        return self._step(np.asarray(action, dtype=int).tolist() if self.multi_head else int(action))
 
     def step_baseline(self):
         return self._step(1 if self.mode == "speed" else None)
 
+    def driving_inputs(self, action):
+        if self.mode == "full" and action is not None:
+            if self.multi_head:
+                steer, pedals, drift, boost, instant = action
+                pressed = steer | (0, 4, 8)[pedals] | drift * 16 | boost * 32 | instant * 64
+            else:
+                pressed = self.full_actions[action]
+            return "drive", {"pressed": pressed, "ticks": self.ticks}
+        ticks = TICKS_PER_ACTION if self.mode == 'full' else self.ticks
+        return "step", {"offset": OFFSETS[1 if action is None else int(action)], "ticks": ticks}
+
     def _step(self, action):
         previous = self.state
         telemetry_before = self.telemetry
-        if self.mode == "full" and action is not None:
-            observation = self._request("drive", pressed=self.full_actions[action], ticks=self.ticks)
-        else:
-            ticks = TICKS_PER_ACTION if self.mode == 'full' else self.ticks
-            observation = self._request("step", offset=OFFSETS[1 if action is None else action], ticks=ticks)
+        operation, inputs = self.driving_inputs(action)
+        observation = self._request(operation, **inputs)
         self.actions.append(action)
         state = self.state
         elapsed = (state["timeMs"] - previous["timeMs"]) / 1000
@@ -147,12 +201,16 @@ class KartSimEnvironment(gym.Env):
             components.update(drift=(self.telemetry['driftMs'] - telemetry_before['driftMs']) / 1000 * settings['driftReward'],
                               nitro=(self.telemetry['nitroMs'] - telemetry_before['nitroMs']) / 1000 * settings['nitroReward'],
                               instant=(self.telemetry['instantStarts'] - telemetry_before['instantStarts']) * settings['instantReward'])
+        if self.course:
+            components['shortcut'] = (self.telemetry.get('shortcutClears', 0) - telemetry_before.get('shortcutClears', 0)) * settings['shortcutReward']
+            for key in ('drift', 'nitro', 'instant', 'shortcut'):
+                components[key] *= self.course['auxiliaryScale']
         for key, value in components.items():
             self.reward_components[key] += value
         reward = sum(components.values())
         self.episode_reward += reward
         outcome = "finished" if finished else "stalled" if stalled else "timeout" if timeout else "running"
-        info = {**state, "outcome": outcome}
+        info = {**state, "outcome": outcome, "physicalSteps": state["ticks"] - previous["ticks"]}
         if outcome != "running":
             info["episode"] = {"r": self.episode_reward, "l": len(self.actions), "t": state["timeMs"] / 1000}
             info['telemetry'] = self.telemetry
@@ -170,11 +228,14 @@ class KartSimEnvironment(gym.Env):
             "rng": self.np_random.bit_generator.state,
             "rngSeed": self.np_random_seed,
             "actionRng": self.action_space.np_random.bit_generator.state,
+            **({"scenario": self.scenario} if self.scenario is not None else {}),
+            **({"practice": self.practice} if self.practice is not None else {}),
         }
 
     def restore(self, snapshot):
         # Replay this episode with the same KartSim clock and inputs to restore internal physics.
-        observation, _ = self.reset(options={"cruise": snapshot["cruise"]})
+        observation, _ = self.reset(options={"cruise": snapshot["cruise"], "scenario": snapshot.get("scenario"),
+                                            "practice": snapshot.get("practice")})
         for action in snapshot["actions"]:
             observation, _, terminated, truncated, _ = self.step(action)
             if terminated or truncated:
@@ -187,6 +248,8 @@ class KartSimEnvironment(gym.Env):
         return observation
 
     def close(self):
+        if self.worker is None:
+            return
         if self.worker.poll() is None:
             try:
                 self.worker.stdin.close()

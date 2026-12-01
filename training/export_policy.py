@@ -1,6 +1,7 @@
 """Export the discrete speed policy and its action contract for the browser."""
 
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +10,7 @@ import warnings
 import onnx
 from stable_baselines3 import PPO
 import torch
-from environment import DEFAULT_KART, DEFAULT_TRACK, FULL_ACTIONS, OFFSETS
+from environment import ACTION_HEADS, DEFAULT_KART, DEFAULT_TRACK, FULL_ACTIONS, OFFSETS
 from settings import validated
 
 
@@ -27,7 +28,9 @@ class PolicyLogits(torch.nn.Module):
 def export_policy(model, output, track=DEFAULT_TRACK, kart=DEFAULT_KART, settings=None, config=None):
     settings = validated(settings)
     wrapper = PolicyLogits(model.policy).eval()
-    full = model.observation_space.shape == (12,)
+    dimensions = model.observation_space.shape[0]
+    full = dimensions != 4
+    multi = full and settings['multiHeadActions']
     # 固定样本用于检查浏览器运行时和 PyTorch 的 logits 与动作。
     probes = torch.tensor([
         [0.0, 0.0, 0.0, 0.75],
@@ -35,21 +38,26 @@ def export_policy(model, output, track=DEFAULT_TRACK, kart=DEFAULT_KART, setting
         [-0.28, 0.1, 0.42, 0.78],
     ], dtype=torch.float32)
     if full:
-        probes = torch.nn.functional.pad(probes, (0, 8))
+        probes = torch.nn.functional.pad(probes, (0, dimensions - 4))
+    probes = probes.to(model.device)
     with torch.no_grad():
         logits = wrapper(probes)
     metadata = {
-        "format": "ppkdc-full-v1" if full else "ppkdc-speed-v1",
+        "format": ("ppkdc-full-v2" if multi or dimensions != 12 else "ppkdc-full-v1") if full else "ppkdc-speed-v1",
         "track": track,
         "kart": kart,
         "ticksPerAction": settings['fullTicks' if full else 'speedTicks'],
         "settings": settings,
         "settingsVersion": 1,
-        **{key: config[key] for key in ("gameRevision", "trackHash", "kartHash", "raceMode", "laps") if config and key in config},
+        **{key: config[key] for key in ("gameRevision", "trackHash", "kartHash", "raceMode", "laps",
+                                        "raceProtocol", "policyProtocol") if config and key in config},
+        "observationSize": dimensions,
+        "trainingDevice": model.device.type,
+        **({"actionHeads": ACTION_HEADS} if multi else {}),
         **({"actions": list(FULL_ACTIONS) + ([mask | 64 for mask in FULL_ACTIONS] if settings['instant'] else [])}
            if full else {"offsets": list(OFFSETS)}),
         "probes": [{"input": values.tolist(), "logits": scores.tolist(),
-                    "action": model.predict(values.numpy(), deterministic=True)[0].item()}
+                    "action": model.predict(values.detach().cpu().numpy(), deterministic=True)[0].tolist()}
                    for values, scores in zip(probes, logits)],
     }
     with TemporaryDirectory(dir=output) as temporary:
@@ -62,6 +70,9 @@ def export_policy(model, output, track=DEFAULT_TRACK, kart=DEFAULT_KART, setting
                 input_names=["observation"], output_names=["logits"], opset_version=17,
             )
         onnx.checker.check_model(onnx.load(path / "policy.onnx"))
+        if "raceProtocol" in metadata and "policyProtocol" in metadata:
+            metadata["bundleVersion"] = 1
+            metadata["onnxSha256"] = sha256((path / "policy.onnx").read_bytes()).hexdigest()
         (path / "policy.json").write_text(json.dumps(metadata), encoding="utf-8")
         (path / "policy.onnx").replace(output / "policy.onnx")
         (path / "policy.json").replace(output / "policy.json")
@@ -71,9 +82,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     args = parser.parse_args()
-    model = PPO.load(args.run / "policy.zip", device="cpu")
-    evaluation = args.run / "evaluation.json"
-    metadata = args.run / "policy.json"
+    from publication import latest_path
+    source = latest_path(args.run)
+    if source != args.run:
+        raise ValueError("The published ONNX package is already complete.")
+    model = PPO.load(source / "policy.zip", device="cpu")
+    evaluation = source / "evaluation.json"
+    metadata = source / "policy.json"
     if evaluation.is_file():
         config = json.loads(evaluation.read_text(encoding="utf-8"))["config"]
     elif metadata.is_file():

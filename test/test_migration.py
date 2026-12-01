@@ -1,11 +1,12 @@
 import json
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 import warnings
 from zipfile import ZipFile
 
-from tools.migrate import DOWNLOAD_LIST, HOLD, PERSONAL_RECORDS, ROOT, export, restore, verify_extracted
+from tools.migrate import DOWNLOAD_LIST, HOLD, PERSONAL_RECORDS, ROOT, export, inspect, restore, verify_extracted
 
 
 class MigrationTests(unittest.TestCase):
@@ -21,7 +22,9 @@ class MigrationTests(unittest.TestCase):
         self.state = {"status": "paused", "progress": 256, "pid": 12345}
         self.pending = {"auto": {"rounds": 3}, "pairs": [{"done": False}], "learningRateLocked": True}
         (self.source / self.checkpoint).parent.mkdir(parents=True)
-        (self.source / self.checkpoint).write_bytes(b"checkpoint-at-step-256")
+        with ZipFile(self.source / self.checkpoint, "w") as checkpoint:
+            checkpoint.writestr("state.json", json.dumps({"format": 1, "steps": 256, "config": {}}))
+        self.checkpoint_bytes = (self.source / self.checkpoint).read_bytes()
         (self.source / self.job).parent.mkdir(parents=True)
         (self.source / self.job).write_text(json.dumps(self.state), encoding="utf-8")
         (self.source / self.tuning).parent.mkdir(parents=True)
@@ -72,8 +75,8 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(json.loads((self.source / self.job).read_text(encoding="utf-8")), self.state)
 
         restore(self.package, self.target)
-        self.assertEqual((self.source / self.checkpoint).read_bytes(), b"checkpoint-at-step-256")
-        self.assertEqual((self.target / self.checkpoint).read_bytes(), b"checkpoint-at-step-256")
+        self.assertEqual((self.source / self.checkpoint).read_bytes(), self.checkpoint_bytes)
+        self.assertEqual((self.target / self.checkpoint).read_bytes(), self.checkpoint_bytes)
         self.assertEqual(json.loads((self.target / self.job).read_text(encoding="utf-8")), self.state | {"pid": None})
         self.assertEqual(json.loads((self.target / self.tuning).read_text(encoding="utf-8")), self.pending)
         self.assertFalse((self.source / ".runtime/migration-hold").exists())
@@ -89,3 +92,84 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly one migration manifest"):
             restore(self.invalid_package, self.target)
         self.assertFalse(self.target.exists())
+
+    def test_format_two_can_still_be_extracted_and_restored(self):
+        with ZipFile(self.package) as original, ZipFile(self.invalid_package, "w") as legacy:
+            for name in original.namelist():
+                data = original.read(name)
+                if name == "manifest.json":
+                    data = json.dumps(json.loads(data) | {"format": 2}).encode()
+                legacy.writestr(name, data)
+        self.assertEqual(restore(self.invalid_package, self.target)["format"], 2)
+        self.assertEqual(verify_extracted(self.target)["format"], 2)
+
+    def test_format_one_restores_with_the_scheduler_held(self):
+        with ZipFile(self.package) as original, ZipFile(self.invalid_package, "w") as legacy:
+            for name in original.namelist():
+                data = original.read(name)
+                if name == HOLD:
+                    continue
+                if name == "manifest.json":
+                    manifest = json.loads(data)
+                    manifest["files"] = [file for file in manifest["files"] if file["path"] != HOLD]
+                    data = json.dumps(manifest | {"format": 1, "resources": {}}).encode()
+                legacy.writestr(name, data)
+        self.assertEqual(restore(self.invalid_package, self.target)["format"], 1)
+        self.assertTrue((self.target / HOLD).is_file())
+        self.assertIsNone(json.loads((self.target / self.job).read_bytes())["pid"])
+
+    def test_unknown_format_is_rejected_before_restoring(self):
+        with ZipFile(self.package) as original, ZipFile(self.invalid_package, "w") as invalid:
+            for name in original.namelist():
+                data = original.read(name)
+                if name == "manifest.json":
+                    data = json.dumps(json.loads(data) | {"format": 99}).encode()
+                invalid.writestr(name, data)
+        with self.assertRaisesRegex(ValueError, "Unsupported migration format"):
+            restore(self.invalid_package, self.target)
+        self.assertFalse(self.target.exists())
+
+    def test_custom_assets_follow_game_revision_and_registry(self):
+        revision = "a" * 40
+        preference = self.source / ".runtime/game-version.json"
+        preference.write_text(json.dumps({"revision": revision}), encoding="utf-8")
+        assets = self.source / f".runtime/game-versions/{revision}/ppkdc-assets"
+        model = assets / "vehicles/2000000001/model.glb"
+        model.parent.mkdir(parents=True)
+        model.write_bytes(b"local-model")
+        (assets / "registry.json").write_text(json.dumps({"vehicles": {"2000000001": {
+            "id": 2000000001, "fileHash": sha256(model.read_bytes()).hexdigest(),
+        }}}), encoding="utf-8")
+        package = self.directory / "custom.zip"
+        export(self.source, package)
+        restore(package, self.target)
+        self.assertEqual((self.target / model.relative_to(self.source)).read_bytes(), model.read_bytes())
+        self.assertEqual((self.target / preference.relative_to(self.source)).read_bytes(), preference.read_bytes())
+        model.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing or mismatched custom resource"):
+            export(self.source, self.invalid_package)
+
+    def test_snapshot_excludes_unpublished_generations_and_checks_cursor(self):
+        run = (self.source / self.checkpoint).parent
+        unfinished = run / "generations/000000000256-aaaaaaaa"
+        unfinished.mkdir(parents=True)
+        (unfinished / "checkpoint.zip").write_bytes(self.checkpoint_bytes)
+        (run / ".checkpoint-unfinished").write_bytes(b"partial write")
+        (run / "batch-committed.json").write_text('{"steps":256}', encoding="utf-8")
+        (run / "records").mkdir()
+        interim = run / "records/train-000000000320-aaaaaaaa.json"
+        interim.write_text("{}", encoding="utf-8")
+        package = self.directory / "atomic.zip"
+        export(self.source, package)
+        with ZipFile(package) as archive:
+            self.assertFalse(any("generations/" in name or ".checkpoint-unfinished" in name for name in archive.namelist()))
+            self.assertNotIn(interim.relative_to(self.source).as_posix(), archive.namelist())
+        self.assertEqual(inspect(package)["format"], 3)
+        (run / "batch-committed.json").write_text('{"steps":320}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Batch archive cursor exceeds"):
+            export(self.source, self.invalid_package)
+        (run / "batch-committed.json").write_text('{"steps":256}', encoding="utf-8")
+        (run / "publication.json").write_text(json.dumps({"version": 1, "latest": unfinished.name,
+            "generations": [unfinished.name]}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Incomplete publication"):
+            export(self.source, self.invalid_package)

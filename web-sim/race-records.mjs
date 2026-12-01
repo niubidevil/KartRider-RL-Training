@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { access, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { keyRecording, validateRecording } from './recording-format.mjs';
+import { recordingProtocol } from './protocol.mjs';
+import { committedBatchStep, committedRecord, publishedFile, publishedRecords, recordFile } from './publication.mjs';
 
 const runName = '[a-z0-9][a-z0-9_-]{0,100}';
 const evaluationName = /^eval-(?:\d{12}-)?\d{3}(?:-[a-f0-9]{8})?$/;
-const local = new RegExp('^local~(' + runName + ')~((?:(?:train|probe)-[0-9]{12}|(?:eval|baseline)-(?:[0-9]{12}-)?[0-9]{3})(?:-[a-f0-9]{8})?)$', 'i');
+const local = new RegExp('^local~(' + runName + ')~((?:(?:train|probe|verify)-[0-9]{12}|(?:eval|baseline)-(?:[0-9]{12}-)?[0-9]{3})(?:-[a-f0-9]{8})?)$', 'i');
 const legacy = new RegExp('^legacy~(' + runName + ')~([0-9]{1,3})$', 'i');
 const imported = /^import~([a-f0-9]{64})$/;
 const isRun = new RegExp('^' + runName + '$', 'i');
@@ -21,10 +23,36 @@ async function read(path) {
   return JSON.parse(await readFile(path, 'utf8'));
 }
 
+function ifMissing(error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+
+async function writeJson(path, value, original) {
+  const temporary = path + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(temporary, JSON.stringify(value), { flag: 'wx' });
+    if (original) await utimes(temporary, original.atime, original.mtime);
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+const defaultRetention = { maxRecords: null, finishedOnly: false };
+function validRetention(input) {
+  const { maxRecords, finishedOnly } = input ?? {};
+  if ((maxRecords !== null && (!Number.isSafeInteger(maxRecords) || maxRecords < 1)) ||
+      typeof finishedOnly !== 'boolean') {
+    throw new TypeError('保存上限须为空或正整数。');
+  }
+  return { maxRecords, finishedOnly };
+}
+
 export function normalizeRaceRecord(input, stage = 'import') {
   if (!input || typeof input !== 'object' || Array.isArray(input) ||
       (input.format !== undefined && input.format !== 'ppkdc-key-edges-v1')) throw new TypeError('不支持的单局记录格式。');
   const duration = validateRecording(input);
+  const protocol = recordingProtocol(input);
   const c = input.configuration;
   if (!/^[a-z0-9_-]{1,95}$/i.test(c.track) || c.kart < 1 ||
       (c.gameRevision != null && !/^[a-f0-9]{40}$/i.test(c.gameRevision)) ||
@@ -42,6 +70,7 @@ export function normalizeRaceRecord(input, stage = 'import') {
     ...(typeof c.startBoost === 'boolean' ? { startBoost: c.startBoost } : {}),
     ...(typeof c.nitroInventory === 'boolean' ? { nitroInventory: c.nitroInventory } : {}),
     ...(typeof c.assetName === 'string' ? { assetName: c.assetName.slice(0, 100) } : {}),
+    ...(c.practice ? { practice: { kind: c.practice.kind, seed: c.practice.seed, section: c.practice.section } } : {}),
   };
   const outcome = input.outcome ?? 'unverified';
   if (!['finished', 'stalled', 'timeout', 'incomplete', 'unverified'].includes(outcome)) {
@@ -49,17 +78,36 @@ export function normalizeRaceRecord(input, stage = 'import') {
   }
   return {
     ...keyRecording(configuration, input.edges, outcome, duration),
-    stage: ['training', 'evaluation', 'practice', 'baseline'].includes(input.stage) ? input.stage : stage,
+    ...(protocol.definition ? { raceProtocol: protocol } : {}),
+    ...(input.importInfo?.source === 'kartsim-train-reference' ?
+      { importInfo: { source: 'kartsim-train-reference', timing: 'scheduled-go-v1' } } : {}),
+    ...(input.importInfo?.source === 'unknown' ?
+      { importInfo: { source: 'unknown', timing: 'fixed-ticks-v1' } } : {}),
+    stage: ['training', 'evaluation', 'practice', 'baseline', 'reference', 'diagnostic'].includes(input.stage) ? input.stage : stage,
     ...(Number.isSafeInteger(input.steps) && input.steps >= 0 ? { steps: input.steps } : {}),
     ...(Number.isSafeInteger(input.crashes) && input.crashes >= 0 ? { crashes: input.crashes } : {}),
     ...(Number.isSafeInteger(input.completedLaps) && input.completedLaps >= 0 ? { completedLaps: input.completedLaps } : {}),
     ...(Number.isSafeInteger(input.section) && input.section >= 0 ? { section: input.section } : {}),
+    ...(typeof input.scenario === 'string' && /^[a-z0-9-]{1,64}$/.test(input.scenario) ? { scenario: input.scenario } : {}),
+    ...(input.diagnostic && /^(legacy|\d{12}-[a-f0-9]{8})$/.test(input.diagnostic.generation) &&
+      /^[a-f0-9]{64}$/.test(input.diagnostic.modelSha256) ? { diagnostic: { generation: input.diagnostic.generation,
+        modelSha256: input.diagnostic.modelSha256 } } : {}),
   };
 }
 
 export function raceRecords(runs, uploads) {
   let importedResults;
+  let revision = 0;
+  let writing = Promise.resolve();
+  let sweeping;
+  const retentionFile = join(runs, '_record-retention.json');
+  const outcomes = new Map();
   const finishCache = new Map();
+  const mutate = action => {
+    const result = writing.then(action);
+    writing = result.catch(() => {});
+    return result;
+  };
   const marker = id => join(uploads, id + '.deleted');
   const finishAlias = id => {
     const match = /^(?:local~([a-z0-9_-]+)~eval-([0-9]{3})|legacy~([a-z0-9_-]+)~([0-9]{1,3}))$/i.exec(id);
@@ -68,87 +116,184 @@ export function raceRecords(runs, uploads) {
   const deleted = id => access(marker(finishAlias(id))).then(() => true, () => false);
   function pathFor(id) {
     const file = local.exec(id);
-    if (file) return join(runs, file[1], 'records', file[2] + '.json');
+    if (file) return recordFile(join(runs, file[1]), file[2]);
     const received = imported.exec(id);
     if (received) return join(uploads, received[1] + '.json');
   }
   async function evaluationIds(run) {
-    const evaluation = await read(join(runs, run, 'evaluation.json')).catch(error => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
+    const evaluation = await read(publishedFile(join(runs, run), 'evaluation.json')).catch(ifMissing);
     return Array.isArray(evaluation?.candidate) ? evaluation.candidate.map(row =>
       typeof row?.raceRecord === 'string' && evaluationName.test(row.raceRecord) ? row.raceRecord : null) : [];
   }
   async function record(id) {
     if (!(local.test(id) || legacy.test(id) || imported.test(id)) || await deleted(id)) return null;
-    const file = local.exec(id);
-    if (file) return normalizeRaceRecord(await read(join(runs, file[1], 'records', file[2] + '.json')));
+    const file = pathFor(id);
+    if (file) {
+      const value = await read(file).catch(ifMissing);
+      return value ? normalizeRaceRecord(value) : null;
+    }
     const old = legacy.exec(id);
     if (old) {
       const current = (await evaluationIds(old[1]))[Number(old[2])];
-      if (current && await deleted('local~' + old[1] + '~' + current)) return null;
-      const items = await read(join(runs, old[1], 'keys.json'));
-      if (!Array.isArray(items) || !Object.hasOwn(items, old[2])) return null;
+      if (current) return record('local~' + old[1] + '~' + current);
+      const items = await read(join(runs, old[1], 'keys.json')).catch(ifMissing);
+      if (!Array.isArray(items) || !items[Number(old[2])]) return null;
       return normalizeRaceRecord(items[Number(old[2])], 'evaluation');
     }
-    const found = imported.exec(id);
-    return found ? normalizeRaceRecord(await read(join(uploads, found[1] + '.json'))) : null;
+    return null;
   }
 
-  async function list(run, offset, standalone = false) {
+  async function inventory(run, standalone, bundles) {
     const candidates = [];
     const archived = new Set((await entries(uploads)).map(item => item.name));
     for (const folder of await entries(runs)) {
       if (standalone || !folder.isDirectory() || !isRun.test(folder.name) || (run && folder.name !== run)) continue;
       const name = folder.name;
-      const files = await entries(join(runs, name, 'records'));
-      for (const item of files) {
-        if (!item.isFile() || !item.name.endsWith('.json')) continue;
-        const id = 'local~' + name + '~' + item.name.slice(0, -5);
-        if (local.test(id)) candidates.push({ id, run: name, order: name + '~' + item.name });
-      }
-      if (!files.some(item => item.isFile() && item.name.endsWith('.json') && evaluationName.test(item.name.slice(0, -5)))) {
-        const keys = await read(join(runs, name, 'keys.json')).catch(error => {
-          if (error.code === 'ENOENT') return [];
-          throw error;
-        });
-        const ids = keys.length ? await evaluationIds(name) : [];
-        for (let i = 0; Array.isArray(keys) && i < Math.min(1000, keys.length); i += 1) {
-          if (ids[i] && archived.has(finishAlias('local~' + name + '~' + ids[i]) + '.deleted')) continue;
-          candidates.push({ id: 'legacy~' + name + '~' + i, run: name, order: name + '~' + i, value: keys[i] });
+      const steps = committedBatchStep(join(runs, name));
+      for (const directory of publishedRecords(join(runs, name))) {
+        const files = (await lstat(directory).catch(ifMissing))?.isDirectory() ? await entries(directory) : [];
+        for (const item of files) {
+          if (!item.isFile() || !item.name.endsWith('.json')) continue;
+          const id = 'local~' + name + '~' + item.name.slice(0, -5);
+          if (local.test(id) && committedRecord(item.name, steps)) {
+            candidates.push({ id, run: name, order: name + '~' + item.name, file: join(directory, item.name) });
+          }
         }
       }
+      const file = join(runs, name, 'keys.json');
+      const original = await lstat(file).catch(ifMissing);
+      if (!original?.isFile()) continue;
+      const keys = await read(file).catch(ifMissing);
+      if (!Array.isArray(keys) || !keys.length) continue;
+      const ids = await evaluationIds(name);
+      const obsolete = new Set();
+      for (let i = 0; i < Math.min(1000, keys.length); i += 1) {
+        if (!keys[i]) continue;
+        const id = 'legacy~' + name + '~' + i;
+        if (ids[i] || archived.has(id + '.deleted')) obsolete.add(i);
+        else candidates.push({ id, run: name, order: name + '~' + String(i).padStart(3, '0'),
+          value: keys[i], file, index: i });
+      }
+      bundles?.set(file, { keys, obsolete, original });
     }
     candidates.sort((a, b) => b.order.localeCompare(a.order));
-    if (!run) {
+    if (!run && (await lstat(uploads).catch(ifMissing))?.isDirectory()) {
       const received = (await entries(uploads)).filter(item => item.isFile() && /^[a-f0-9]{64}\.json$/.test(item.name));
-      const items = await Promise.all(received.map(async item => ({
-        id: 'import~' + item.name.slice(0, -5), updated: (await stat(join(uploads, item.name))).mtimeMs,
-      })));
+      const items = [];
+      for (const item of received) {
+        const file = join(uploads, item.name);
+        const info = await lstat(file).catch(ifMissing);
+        if (info?.isFile()) items.push({ id: 'import~' + item.name.slice(0, -5), file, updated: info.mtimeMs });
+      }
       items.sort((a, b) => b.updated - a.updated);
-      candidates.unshift(...items);
+      return items.concat(candidates).filter(entry => !archived.has(finishAlias(entry.id) + '.deleted'));
     }
-    const visible = candidates.filter(entry => !archived.has(finishAlias(entry.id) + '.deleted'));
+    return candidates.filter(entry => !archived.has(finishAlias(entry.id) + '.deleted'));
+  }
+
+  async function list(run, offset, standalone = false, applyRetention = true) {
+    if (applyRetention) await sweep();
+    const visible = await inventory(run, standalone);
     const size = 100;
     const rows = await Promise.all(visible.slice(offset, offset + size).map(async entry => {
       try {
-        const { configuration, durationMs, outcome, stage, steps } = entry.value
-          ? normalizeRaceRecord(entry.value, 'evaluation') : await record(entry.id);
-        return { id: entry.id, run: entry.run, configuration, durationMs, outcome, stage, steps };
+        const value = entry.value ? normalizeRaceRecord(entry.value, 'evaluation') : await record(entry.id);
+        if (!value) return null;
+        const { configuration, durationMs, outcome, stage, steps, raceProtocol, importInfo } = value;
+        return { id: entry.id, run: entry.run, configuration, durationMs, outcome, stage, steps, raceProtocol, importInfo };
       } catch (error) {
         return { id: entry.id, run: entry.run, error: error.message };
       }
     }));
-    return { rows, total: visible.length, next: offset + size < visible.length ? offset + size : null };
+    return { rows: rows.filter(Boolean), total: visible.length, next: offset + size < visible.length ? offset + size : null };
+  }
+
+  async function retention() {
+    const saved = await read(retentionFile).catch(ifMissing);
+    return saved ? validRetention(saved) : defaultRetention;
+  }
+
+  async function prune({ maxRecords, finishedOnly }) {
+    if (maxRecords === null && !finishedOnly) return 0;
+    const bundles = new Map();
+    const candidates = await inventory(null, false, bundles);
+    const sorted = [];
+    const inspected = new Map();
+    for (const candidate of candidates) {
+      let info = inspected.get(candidate.file);
+      if (!info) {
+        info = await lstat(candidate.file).catch(ifMissing);
+        if (info?.isFile()) inspected.set(candidate.file, info);
+      }
+      if (info?.isFile()) sorted.push({ ...candidate, updated: info.mtimeMs });
+    }
+    sorted.sort((a, b) => b.updated - a.updated || b.id.localeCompare(a.id, 'en', { numeric: true }));
+    const keptOutcomes = new Map();
+    const expired = [];
+    let retained = 0;
+    let removed = 0;
+    for (const { file, index, value, updated } of sorted) {
+      let finished = true;
+      if (finishedOnly && (maxRecords === null || retained < maxRecords)) {
+        const cached = outcomes.get(file);
+        finished = value ? value.outcome === 'finished' : cached?.updated === updated ? cached.finished :
+          (await read(file).catch(error => {
+            if (!(error instanceof SyntaxError)) ifMissing(error);
+          }))?.outcome === 'finished';
+        if (!value && finished) keptOutcomes.set(file, { updated, finished });
+      }
+      if (finished && (maxRecords === null || retained < maxRecords)) {
+        retained += 1;
+      } else {
+        if (index === undefined) expired.push(file);
+        else bundles.get(file).obsolete.add(index);
+        removed += 1;
+      }
+    }
+    outcomes.clear();
+    for (const [file, value] of keptOutcomes) outcomes.set(file, value);
+    try {
+      for (const file of expired) await rm(file, { force: true });
+      for (const [file, { keys, obsolete, original }] of bundles) {
+        if (!obsolete.size) continue;
+        for (const index of obsolete) keys[index] = null;
+        const length = keys.findLastIndex(Boolean) + 1;
+        if (length) await writeJson(file, keys.slice(0, length), original);
+        else await rm(file, { force: true });
+      }
+    } finally {
+      if (removed) {
+        importedResults = undefined;
+        finishCache.clear();
+        revision += 1;
+      }
+    }
+    return removed;
+  }
+
+  function sweep() {
+    if (!sweeping) sweeping = mutate(async () => prune(await retention())).finally(() => { sweeping = undefined; });
+    return sweeping;
+  }
+
+  function setRetention(input) {
+    return mutate(async () => {
+      const settings = validRetention(input);
+      await mkdir(runs, { recursive: true });
+      await writeJson(retentionFile, settings);
+      try { return { ...settings, removed: await prune(settings) }; }
+      catch (error) { return { ...settings, cleanupError: error.message }; }
+    });
   }
 
   async function save(input) {
     const recordings = (Array.isArray(input) ? input : [input]).map(item => normalizeRaceRecord(item));
     if (!recordings.length || recordings.length > 100) throw new TypeError('每次导入 1 至 100 局。');
+    const settings = await retention();
     await mkdir(uploads, { recursive: true });
     const saved = [];
     for (const row of recordings) {
+      if (settings.finishedOnly && row.outcome !== 'finished') continue;
       const bytes = JSON.stringify(row);
       const hash = createHash('sha256').update(bytes).digest('hex');
       const file = join(uploads, hash + '.json');
@@ -168,7 +313,10 @@ export function raceRecords(runs, uploads) {
       saved.push('import~' + hash);
     }
     importedResults = undefined;
-    return saved;
+    if (saved.length) revision += 1;
+    if (!await prune(settings)) return saved;
+    const retained = await Promise.all(saved.map(id => access(pathFor(id)).then(() => id, ifMissing)));
+    return retained.filter(Boolean);
   }
 
   async function importedFinishes() {
@@ -176,7 +324,8 @@ export function raceRecords(runs, uploads) {
       if (!item.isFile() || !/^[a-f0-9]{64}\.json$/.test(item.name)) return null;
       const id = 'import~' + item.name.slice(0, -5);
       const result = await record(id).catch(() => null);
-      return result?.outcome === 'finished' ? { id, configuration: result.configuration, timeMs: result.durationMs } : null;
+      return result?.outcome === 'finished'
+        ? { id, configuration: result.configuration, timeMs: result.durationMs, scenario: result.scenario, stage: result.stage } : null;
     }))).filter(Boolean);
     return importedResults;
   }
@@ -184,25 +333,30 @@ export function raceRecords(runs, uploads) {
     const result = [];
     for (const folder of await entries(runs)) {
       if (!folder.isDirectory() || !isRun.test(folder.name)) continue;
-      const dir = join(runs, folder.name, 'records');
-      const current = await stat(dir).catch(error => {
+      const directories = publishedRecords(join(runs, folder.name));
+      const steps = committedBatchStep(join(runs, folder.name));
+      const states = await Promise.all(directories.map(dir => stat(dir).catch(error => {
         if (error.code === 'ENOENT') return null;
         throw error;
-      });
-      if (!current?.isDirectory()) continue;
+      })));
+      const stamp = steps + '|' + directories.map((dir, index) => dir + ':' + states[index]?.mtimeMs).join('|');
       let indexed = finishCache.get(folder.name);
-      if (indexed?.stamp !== current.mtimeMs) {
+      if (indexed?.stamp !== stamp) {
         const done = new Map();
-        for (const file of await entries(dir)) {
-          const id = 'local~' + folder.name + '~' + file.name.slice(0, -5);
-          if (!file.isFile() || !file.name.endsWith('.json') || !local.test(id)) continue;
-          const saved = indexed?.done.has(id) ? indexed.done.get(id) :
-            await read(join(dir, file.name)).then(value => value.outcome === 'finished' && value.configuration &&
-              Number.isFinite(value.durationMs) ? { id, configuration: value.configuration, timeMs: value.durationMs, stage: value.stage,
-                run: folder.name } : null).catch(() => null);
-          done.set(id, saved);
+        for (const [index, dir] of directories.entries()) {
+          if (!states[index]?.isDirectory()) continue;
+          for (const file of await entries(dir)) {
+            const id = 'local~' + folder.name + '~' + file.name.slice(0, -5);
+            if (!file.isFile() || !file.name.endsWith('.json') || !local.test(id) || !committedRecord(file.name, steps)) continue;
+            const saved = indexed?.done.has(id) ? indexed.done.get(id) :
+              await read(join(dir, file.name)).then(value => value.outcome === 'finished' && value.configuration &&
+                Number.isFinite(value.durationMs) ? { id, configuration: value.configuration, timeMs: value.durationMs, stage: value.stage,
+                  scenario: value.scenario,
+                  run: folder.name } : null).catch(() => null);
+            done.set(id, saved);
+          }
         }
-        indexed = { stamp: current.mtimeMs, done };
+        indexed = { stamp, done };
         finishCache.set(folder.name, indexed);
       }
       for (const row of indexed.done.values()) if (row) result.push(row);
@@ -236,18 +390,60 @@ export function raceRecords(runs, uploads) {
       throw error;
     }
     importedResults = undefined;
+    revision += 1;
     return true;
+  }
+
+  function removeRun(run, deleteRun) {
+    return mutate(async () => {
+      if (!deleteRun(run)) return false;
+      finishCache.delete(run);
+      revision += 1;
+      const runId = run.toLowerCase();
+      if ((await lstat(uploads).catch(ifMissing))?.isDirectory()) {
+        for (const item of await entries(uploads)) {
+          const [source, name] = item.name.toLowerCase().split('~');
+          if (item.isFile() && item.name.endsWith('.deleted') && ['local', 'legacy'].includes(source) && name === runId) {
+            await rm(join(uploads, item.name), { force: true });
+          }
+        }
+      }
+      return true;
+    });
   }
   async function removedIds() {
     const markers = new Set((await entries(uploads)).filter(item => item.name.endsWith('.deleted')).map(item => item.name.slice(0, -8)));
     return id => id && markers.has(finishAlias(id));
   }
   async function evaluationKeys(run) {
-    const items = await read(join(runs, run, 'keys.json'));
+    const items = await read(join(runs, run, 'keys.json')).catch(ifMissing) ?? [];
     const ids = await evaluationIds(run);
     const omitted = await removedIds();
-    return items.filter((_, index) => !omitted('legacy~' + run + '~' + index) &&
-      (!ids[index] || !omitted('local~' + run + '~' + ids[index])));
+    const result = [];
+    for (let index = 0; index < Math.max(ids.length, items.length); index += 1) {
+      if (omitted('legacy~' + run + '~' + index)) continue;
+      const value = ids[index] ? await record('local~' + run + '~' + ids[index]) : items[index];
+      if (value) result.push(value);
+    }
+    return result;
   }
-  return { record, list, save, importedFinishes, localFinishes, remove, removedIds, evaluationKeys };
+
+  async function replayable(id) {
+    const file = pathFor(id);
+    return file ? (await lstat(file).catch(ifMissing))?.isFile() : Boolean(await record(id).catch(() => null));
+  }
+
+  async function hasEvaluationKeys(run, candidates) {
+    for (const [index, race] of candidates.entries()) {
+      const id = typeof race?.raceRecord === 'string' && evaluationName.test(race.raceRecord)
+        ? 'local~' + run + '~' + race.raceRecord : 'legacy~' + run + '~' + index;
+      if (await replayable(id)) return true;
+    }
+    return candidates.length === 0 &&
+      (await lstat(join(runs, run, 'keys.json')).catch(ifMissing))?.isFile() === true;
+  }
+
+  return { record, list, save: input => mutate(() => save(input)), importedFinishes, localFinishes,
+    remove: id => mutate(() => remove(id)), removeRun, removedIds, evaluationKeys, hasEvaluationKeys, replayable, retention,
+    setRetention, sweep, revision: () => revision, waitForWrites: () => writing };
 }

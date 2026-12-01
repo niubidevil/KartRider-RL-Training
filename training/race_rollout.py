@@ -1,6 +1,7 @@
 """Collect a single KartSim rollout with a hard race endpoint."""
 
 from gymnasium import spaces
+from time import perf_counter
 import torch
 from stable_baselines3.common.buffers import RolloutBuffer
 from stable_baselines3.common.utils import obs_as_tensor
@@ -17,14 +18,15 @@ def race_step_budget(races, settings):
 def learn_race_batch(model, progress, step_limit, races_left):
     """Record the last transition before stopping, then run SB3 GAE and PPO."""
     env = model.get_env()
-    if env.num_envs != 1 or not isinstance(model.action_space, spaces.Discrete):
-        raise ValueError("A race quota requires a single discrete KartSim environment.")
+    if env.num_envs != 1 or not isinstance(model.action_space, (spaces.Discrete, spaces.MultiDiscrete)):
+        raise ValueError("A race quota requires one discrete-action KartSim environment.")
     total_steps, callback = model._setup_learn(step_limit, progress, False, "PPO")
     buffer = RolloutBuffer(step_limit, model.observation_space, model.action_space,
                            device=model.device, gamma=model.gamma, gae_lambda=model.gae_lambda)
     model.policy.set_training_mode(False)
     callback.on_training_start(locals(), globals())
     callback.on_rollout_start()
+    started = perf_counter()
 
     for _ in range(step_limit):
         observation = model._last_obs
@@ -63,6 +65,7 @@ def learn_race_batch(model, progress, step_limit, races_left):
         last_values = model.policy.predict_values(obs_as_tensor(model._last_obs, model.device))
     buffer.compute_returns_and_advantage(last_values, model._last_episode_starts)
     callback.on_rollout_end()
+    model.sample_seconds = perf_counter() - started
     model._update_current_progress_remaining(model.num_timesteps, total_steps)
 
     previous_buffer, batch_size = model.rollout_buffer, model.batch_size

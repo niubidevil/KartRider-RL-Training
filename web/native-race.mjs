@@ -151,13 +151,20 @@ async function play(track, kart, identity, source, callbacks) {
       ...source.record?.configuration, startBoost: source.record?.configuration.startBoost === true,
       nitroInventory: source.record?.configuration.nitroInventory === true,
     };
-    const vehicleData = kart.custom ? { spec: kart.physics, visual: kart.visual, dimensions: kart.dimensions } : undefined;
-    race = await createRace(road, kart.id, { ...settings, vehicleData });
+    const protocol = source.record?.raceProtocol?.definition ?? policy?.metadata.raceProtocol?.definition;
+    let vehicleData = kart.custom ? { spec: kart.physics, visual: kart.visual, dimensions: kart.dimensions } : undefined;
+    if (protocol) {
+      const query = new URLSearchParams({ kart: kart.id, hash: identity.kartHash, physics: protocol.physics });
+      vehicleData = await (await request('/api/kart/profile?' + query)).json();
+      if (vehicleData.profileHash !== protocol.vehicleProfileHash) throw new Error('车型物理与记录所用配置不一致。');
+    }
+    race = await createRace(road, kart.id, { ...settings, physics: protocol?.physics, vehicleData });
     const { app, setVolume } = await loadRace(track, kart, missing, callbacks.fail);
     callbacks.ready?.(road);
     controller = driveNativeRace(app, race, settings, { ...callbacks, record: source.record, policy, setVolume,
       finish: result => callbacks.finish({ ...result, settings: { engineGrade: race.engineGrade,
         startBoost: race.startBoost, nitroInventory: race.nitroInventory }, ticksPerAction: policy?.metadata.ticksPerAction,
+        raceProtocol: policy?.metadata.raceProtocol,
       }),
     });
     return controller;

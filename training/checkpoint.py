@@ -2,7 +2,6 @@
 
 import base64
 from contextlib import contextmanager
-from hashlib import sha256
 from io import BytesIO
 import json
 import os
@@ -13,12 +12,15 @@ from time import sleep
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
-from stable_baselines3 import PPO, __version__ as sb3_version
+from stable_baselines3 import __version__ as sb3_version
+from training_metrics import MeasuredPPO as PPO
+from publication import replace_json
 import torch
 
-from environment import DEFAULT_KART, DEFAULT_TRACK, GAME_REVISION, ROOT
+from environment import DEFAULT_KART, DEFAULT_TRACK, GAME_REVISION
 
-FORMAT = 1
+FORMAT = 2
+STATE_PROTOCOL = "ppkdc-state-v2"
 PREVIOUS_SPEED_PROTOCOL = "ba33adc0e96cdf3dfd3a9bf2b42bb22d5395a08fef1eecff45d6d1e345c3c7fe"
 PREVIOUS_FIXED_PROTOCOL = "9a989135daaaa85e21c11d3b3002fc4bb17dd55c6de57159fae11ed4fca60abb"
 PREVIOUS_CATALOG_PROTOCOL = "e7ca57cc6bb1f37f8451ae594a785e4a7cecaeef39af4dddfb301b49e884c002"
@@ -31,23 +33,21 @@ BEFORE_EXACT_RACES = "9cf02d87d34b1b07342be0d6003a81b372646b5ea059bae2b870946619
 BEFORE_EXACT_RACES_LF = "b30c1470c252307f9029b65ae3f73e5aa75c78824bc4e90b695cfef5fb27fff5"
 BEFORE_SHARED_TRAINING = "f021803b16c70839b0fd70a62e0626d4cbac9853d5335adf1b62e9130189f221"
 BEFORE_SHARED_TRAINING_LF = "510d986ea4f99cd209b93df55c2baad4d185b64855535921cc3f5169f33d20e2"
+BEFORE_ORIGINAL_PHYSICS = (
+    "4c346eb74e6a271ba20e397d1927052afaf66c71e257e538ed46f32d36afed5b",
+    "7c1799263961d9ef2d28d570253df46fc5653e380cadd7005556f2919f046910",
+    "d86e0fb5ce5763d9e2afaccfd49ddd39d01f345cbd039593ee01444c64abc00b",
+)
+BEFORE_VERSIONED_STATE = (
+    "6e9ef4bdf3512d4e1235b8a8fb24ab09c921f2cbd5816b5e2e724ba12f65fbde",
+    "dfbd6fc5403cdf1d597718557cd6a512ba70dbef0e7cd6b6dee2c9db8d176bf0",
+)
 SHARED_FORMAT = "ppkdc-model-v1"
 
 
 def fingerprint():
-    paths = (
-        "web-sim/kartsim.mjs", "web-sim/load-node.mjs", "web-sim/worker.mjs",
-        "training/environment.py", "training/train.py",
-        "web-sim/archive-files.mjs", "web-sim/race-catalog.mjs",
-        "web-sim/track-runtime.mjs", "web-sim/prepare-track-runtime.mjs",
-        "web-sim/timed-practice.mjs", "training/settings.py", "training/settings.json", "web-sim/recording.mjs",
-        "web-sim/recording-format.mjs", "training/race_rollout.py",
-    )
-    digest = sha256()
-    for path in paths:
-        digest.update((ROOT / path).read_bytes())
     return {
-        "protocol": digest.hexdigest(), "torch": str(torch.__version__),
+        "protocol": STATE_PROTOCOL, "torch": str(torch.__version__),
         "numpy": np.__version__, "sb3": sb3_version,
     }
 
@@ -67,11 +67,14 @@ def run_lock(path):
 
 def _global_rng():
     algorithm, values, position, has_gauss, cached = np.random.get_state()
-    return {
+    state = {
         "python": random.getstate(),
         "numpy": [algorithm, values.tolist(), position, has_gauss, cached],
         "torch": base64.b64encode(torch.get_rng_state().numpy().tobytes()).decode("ascii"),
     }
+    if torch.cuda.is_initialized():
+        state["cuda"] = [base64.b64encode(value.numpy().tobytes()).decode("ascii") for value in torch.cuda.get_rng_state_all()]
+    return state
 
 
 def _restore_rng(state):
@@ -79,6 +82,8 @@ def _restore_rng(state):
     algorithm, values, position, has_gauss, cached = state["numpy"]
     np.random.set_state((algorithm, np.asarray(values, dtype=np.uint32), position, has_gauss, cached))
     torch.set_rng_state(torch.tensor(list(base64.b64decode(state["torch"])), dtype=torch.uint8))
+    if "cuda" in state:
+        torch.cuda.set_rng_state_all([torch.tensor(list(base64.b64decode(value)), dtype=torch.uint8) for value in state["cuda"]])
 
 
 @contextmanager
@@ -91,9 +96,11 @@ def preserve_rng():
 
 
 def save_checkpoint(path, model, environment, config):
+    count = model.get_env().num_envs
     metadata = {
         "format": FORMAT, "runtime": fingerprint(), "steps": model.num_timesteps,
         "config": config, "environment": environment.snapshot(), "rng": _global_rng(),
+        "sampling": {"count": count, "transport": "binary-v1" if count > 1 else "line-v1", "device": model.device.type},
     }
     policy = BytesIO()
     model.save(policy)
@@ -120,6 +127,8 @@ def save_checkpoint(path, model, environment, config):
                 sleep(0.025)
     finally:
         temporary.unlink(missing_ok=True)
+    if count > 1:
+        replace_json(path.parent / "batch-committed.json", {"steps": model.num_timesteps})
 
 
 def read_checkpoint(path):
@@ -128,38 +137,53 @@ def read_checkpoint(path):
     return state
 
 
-def restore_checkpoint(path, vector_env, environment):
+def restore_checkpoint(path, vector_env, environment, device="cpu"):
+    identity_environment = vector_env.envs[0]
     with ZipFile(path) as archive:
         metadata = json.loads(archive.read("state.json"))
         current = fingerprint()
+        count = vector_env.num_envs
+        if metadata["format"] == FORMAT and "sampling" not in metadata:
+            raise ValueError("Checkpoint has no sampling contract.")
+        previous_count = metadata["config"].get("settings", {}).get("environments", 1)
+        previous_sampling = metadata.get("sampling", {"count": previous_count,
+            "transport": "binary-v1" if previous_count > 1 else "line-v1", "device": "cpu"})
+        if previous_sampling != {"count": count, "transport": "binary-v1" if count > 1 else "line-v1", "device": device}:
+            raise ValueError("Checkpoint sampling topology or device differs. Create a derived task.")
         compatible = metadata["runtime"] == current
         if any(metadata["runtime"] == {**current, "protocol": protocol}
                for protocol in (PREVIOUS_CATALOG_PROTOCOL, PREVIOUS_EXTENDED_PROTOCOL, PREVIOUS_TIMED_PRACTICE_PROTOCOL,
                                 BEFORE_CONSOLE_REFACTOR, BEFORE_RACE_BUDGET, BEFORE_RACE_BUDGET_LF,
                                 BEFORE_EXACT_RACES, BEFORE_EXACT_RACES_LF,
-                                BEFORE_SHARED_TRAINING, BEFORE_SHARED_TRAINING_LF)):
+                                BEFORE_SHARED_TRAINING, BEFORE_SHARED_TRAINING_LF, *BEFORE_VERSIONED_STATE,
+                                *BEFORE_ORIGINAL_PHYSICS)):
             # Previously selectable courses retain their route. Replay verifies the stored state.
             config = metadata["config"]
             compatible = (config.get("track", DEFAULT_TRACK), config.get("kart", DEFAULT_KART),
-                          config.get("policyMode", "speed")) == (environment.track, environment.kart, environment.mode)
-        if (environment.track, environment.kart) == (DEFAULT_TRACK, DEFAULT_KART):
+                          config.get("policyMode", "speed")) == (identity_environment.track, identity_environment.kart, identity_environment.mode)
+        if (identity_environment.track, identity_environment.kart) == (DEFAULT_TRACK, DEFAULT_KART):
             compatible |= metadata["runtime"] == {**current, "protocol": PREVIOUS_FIXED_PROTOCOL}
-            if environment.mode == "speed":
+            if identity_environment.mode == "speed":
                 compatible |= metadata["runtime"] == {**current, "protocol": PREVIOUS_SPEED_PROTOCOL}
-        if metadata["format"] not in (FORMAT, SHARED_FORMAT) or not compatible:
+        if metadata["format"] not in (1, FORMAT, SHARED_FORMAT) or not compatible:
             raise ValueError("Checkpoint requires the simulator and Python library versions that created it.")
         if metadata["format"] == SHARED_FORMAT:
-            model = restore_shared_policy(archive, metadata, vector_env)
+            model = restore_shared_policy(archive, metadata, vector_env, device)
         else:
-            model = PPO.load(BytesIO(archive.read("policy.zip")), env=vector_env, device="cpu", force_reset=False)
+            model = PPO.load(BytesIO(archive.read("policy.zip")), env=vector_env, device=device, force_reset=False)
     observation = environment.restore(metadata["environment"])
     c = metadata["config"]
-    for key, actual in (("gameRevision", GAME_REVISION), ("trackHash", environment.track_hash), ("kartHash", environment.kart_hash)):
+    for key, actual in (("gameRevision", GAME_REVISION), ("trackHash", identity_environment.track_hash),
+                        ("kartHash", identity_environment.kart_hash)):
         if c.get(key, actual) != actual:
             raise ValueError("Checkpoint game version or installed track/vehicle content differs.")
+    for key, actual in (("raceProtocol", identity_environment.race_protocol), ("policyProtocol", identity_environment.policy_protocol)):
+        if key in c and c[key]["id"] != actual["id"]:
+            raise ValueError(f"Checkpoint {key} differs from the active protocol.")
+    observations = observation if vector_env.num_envs > 1 else observation[np.newaxis]
     if metadata["format"] == SHARED_FORMAT:
-        model._last_obs = observation[np.newaxis]
-    if model.num_timesteps != metadata["steps"] or not np.array_equal(model._last_obs[0], observation):
+        model._last_obs = observations
+    if model.num_timesteps != metadata["steps"] or not np.array_equal(model._last_obs, observations):
         raise ValueError("The optimizer checkpoint and simulator observation are inconsistent.")
     # PPO.load schedules a fresh seed for an initial reset. This run is already mid-episode.
     vector_env._reset_seeds()
@@ -167,13 +191,13 @@ def restore_checkpoint(path, vector_env, environment):
     return model, metadata["config"]
 
 
-def restore_shared_policy(archive, metadata, vector_env):
+def restore_shared_policy(archive, metadata, vector_env, device):
     settings = metadata["config"]["settings"]
     policy = PPO(
-        "MlpPolicy", vector_env, device="cpu", seed=metadata["config"]["seed"],
+        "MlpPolicy", vector_env, device=device, seed=metadata["config"]["seed"],
         policy_kwargs={"net_arch": [32, 32]}, learning_rate=metadata["config"]["learningRate"],
         gamma=settings["gamma"], gae_lambda=settings["gaeLambda"], clip_range=settings["clipRange"],
-        ent_coef=settings["entCoef"], target_kl=settings["targetKl"] or None, n_steps=settings["nSteps"],
+        ent_coef=settings["entCoef"], target_kl=settings["targetKl"] or None, n_steps=settings["nSteps"] // vector_env.num_envs,
         batch_size=settings["batchSize"], n_epochs=settings["nEpochs"],
     )
     params = {}
@@ -186,7 +210,7 @@ def restore_shared_policy(archive, metadata, vector_env):
     ):
         raise ValueError("Model weights have invalid keys, shape, type or values.")
     validate_adam(params["policy.optimizer"], policy.policy.optimizer)
-    policy.set_parameters(params, exact_match=True, device="cpu")
+    policy.set_parameters(params, exact_match=True, device=device)
     policy.num_timesteps = metadata["steps"]
     policy._n_updates = metadata["updates"]
     policy._last_episode_starts = np.asarray(metadata["episodeStarts"], dtype=bool)

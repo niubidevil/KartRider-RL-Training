@@ -12,6 +12,9 @@ import { movableObjectType } from '../.runtime/KartSim-main/client/src/vehicle/t
 import { WarpNextController } from '../.runtime/KartSim-main/client/src/vehicle/warp-next-controller.ts';
 import { mL as beginReset, wL as advanceReset, pr as resetState, gL as kartVisible } from '../.runtime/KartSim-main/client/src/generated/vehicle.js';
 import { advanceCheckpointReset } from '../.runtime/KartSim-main/client/src/timeattack/checkpoint-reset.ts';
+import { legacyPhysics, originalPhysics } from './recording-format.mjs';
+import { VehicleTransform } from './vehicle-transform.mjs';
+import { claimShortcut, courseShortcuts, practiceStart } from './practice-start.mjs';
 
 export const trackId = 'village_R01';
 export const archiveName = 'track_village_R01.rho';
@@ -95,16 +98,27 @@ export class Race {
     if (!scene) this.track = new _L(road, new Group());
     if (!Number.isInteger(road.lapTarget) || road.lapTarget < 1) throw new RangeError('赛道缺少有效的比赛圈数。');
     this.lapTarget = road.lapTarget;
+    this.physics = settings.physics ?? legacyPhysics;
+    if (this.physics !== legacyPhysics && this.physics !== originalPhysics) throw new RangeError('未知的固定步物理协议。');
+    const original = this.physics === originalPhysics;
+    if (original && (settings.vehicleData?.physics !== originalPhysics || settings.vehicleData.kart !== vehicle ||
+        !settings.vehicleData.spec || !settings.vehicleData.visual || !settings.vehicleData.dimensions || !settings.vehicleData.clipMs)) {
+      throw new RangeError('原车物理需要与车型匹配的完整参数。');
+    }
     this.vehicleSpec = settings.vehicleData?.spec ?? bundledVehicleSpecCatalog().lookup(vehicle, speedType).spec;
     this.dimensions = settings.vehicleData?.dimensions ?? dimensions;
     this.visual = settings.vehicleData?.visual ?? visual;
-    this.engineGrade = settings.engineGrade ?? engineGrade;
-    this.startBoost = settings.startBoost === true;
-    this.nitroInventory = settings.nitroInventory === true;
-    this.reset();
+    this.engineGrade = settings.engineGrade ?? settings.vehicleData?.engineGrade ?? engineGrade;
+    this.startBoost = settings.startBoost ?? original;
+    this.nitroInventory = settings.nitroInventory ?? original;
+    this.clipMs = original ? settings.vehicleData.clipMs : null;
+    this.reset(settings.practice);
   }
 
-  reset() {
+  reset(practice) {
+    this.practice = practice ? practiceStart(this.road, practice) : null;
+    this.shortcutClaims = this.practice ? new Set() : null;
+    if (this.practice) this.shortcuts ??= courseShortcuts(this.road);
     if (this.runtime) {
       this.coordinator?.dispose();
       const { scene, createObjects } = this.runtime;
@@ -114,6 +128,7 @@ export class Race {
       this.warp = new WarpNextController();
     }
     this.kart = new AL(vehiclePhysicsParameters(this.vehicleSpec, this.visual, this.engineGrade), this.dimensions);
+    this.transform = this.clipMs ? new VehicleTransform({ visual: this.visual, clipMs: this.clipMs }) : null;
     this.input = new DrivingInputAccumulator();
     this.pressed = 0;
     this.ticks = 0;
@@ -149,6 +164,13 @@ export class Race {
       });
     }
     this.now = initialClockMs;
+    if (this.practice) {
+      const state = this.track.getRouteState(this.kart);
+      this.track.routeStates.set(this.kart, { ...state, lap: 1, section: this.practice.section,
+        completedDistance: this.practice.completedDistance, localDistance: 0, distance: this.practice.completedDistance });
+      this.resetToActiveSection();
+      this.telemetry.shortcutClears = 0;
+    }
     this.coordinator.run(this.now, this.input.snapshot());
     this.runtime?.traps?.present(this.now);
     return this.state();
@@ -158,6 +180,17 @@ export class Race {
     this.runtime?.traps?.dispose();
     this.coordinator.dispose();
     this.runtime?.scene?.dispose();
+  }
+
+  resetToActiveSection() {
+    const pose = this.track.prepareCurrentSectionReset(this.kart);
+    const ground = this.track.rayQuery({ ...pose.position, y: pose.position.y + 3 }, { x: 0, y: -12, z: 0 });
+    if (!ground) throw new RangeError('练习起点下方缺少可驾驶路面。');
+    this.kart.resetFromRouteFrame({ ...pose, position: ground.point });
+    this.track.commitCurrentSectionReset(this.kart);
+    this.track.refreshRouteProjection(this.kart, this.kart.body.position);
+    this.coordinator.synchronizePositionAnchor();
+    return this.state();
   }
 
   applyWarp(actions) {
@@ -194,6 +227,7 @@ export class Race {
       crashes: this.kart.runtime.resultCrashCount,
       pressed: this.pressed,
       finished: this.finished,
+      ...(this.practice ? { practice: this.practice } : {}),
     };
   }
 
@@ -203,6 +237,7 @@ export class Race {
       throw new RangeError('动作必须是 0 至 127 的按键掩码，训练动作的油门和制动不可同时按下。');
     }
     if (this.finished) return this.state();
+    const previousRoute = this.practice && this.track.getRouteState(this.kart);
     const instant = this.kart.runtime.instantAccelerationActive;
     if (this.pressed !== pressed || recordedEdges?.length) {
       const changed = this.pressed ^ pressed;
@@ -210,10 +245,11 @@ export class Race {
         .map(([bit, action]) => ({ action, down: Boolean(pressed & bit) }));
       this.runtime?.traps?.escapeInput(edges, true);
       this.input.dispatch(edges, effect => {
-        if (this.startBoost && this.ticks * tickMs <= 100 && ['forward-down', 'forward-up'].includes(effect.kind)) {
-          this.kart.startRaceBooster();
-        }
+        const boost = this.startBoost && this.ticks * tickMs <= 100 &&
+          (effect.kind === 'forward-down' || effect.kind === 'forward-up');
+        if (boost && this.physics === legacyPhysics) this.kart.startRaceBooster();
         this.kart.handleDrivingCommand(effect, this.input.snapshot());
+        if (boost && this.physics === originalPhysics) this.kart.startRaceBooster();
       });
       this.pressed = pressed;
       this.onEdges?.(this.ticks * tickMs, edges);
@@ -242,6 +278,10 @@ export class Race {
       this.track.consumeExpiredEventEffects();
     }
     if (this.nitroInventory && !this.runtime) this.kart.updateModeInventory();
+    this.transform?.advance(this.kart, this.now);
+    if (previousRoute && claimShortcut(this.shortcuts, this.shortcutClaims, previousRoute, frame.route)) {
+      this.telemetry.shortcutClears += 1;
+    }
     // KartSim 首次过起跑线记为 lap 1，跑完规定圈数后 lap 才超过 lapTarget。
     this.finished = frame.route.lap > this.lapTarget;
     const state = this.state();
@@ -274,7 +314,7 @@ export class Race {
     return [angle / Math.PI, bend / Math.PI, speed / 300, cruise / 200];
   }
 
-  fullObservation() {
+  fullObservation(extended = false) {
     const { position, forward } = this.kart.body;
     const values = [
       this.kart.displaySpeedKmh() / 300, this.kart.mainGaugeRatio(),
@@ -294,6 +334,26 @@ export class Race {
         Math.atan2(forward.z * sample.direction.x - forward.x * sample.direction.z,
           forward.x * sample.direction.x + forward.z * sample.direction.z) / Math.PI,
       );
+    }
+    if (extended) {
+      let section = this.track.getRouteState(this.kart).section;
+      for (let i = 0; i < 5; ++i) {
+        section = this.road.sections[section]?.outgoing[0]?.section;
+        const gate = this.road.sections[section]?.frames[0]?.position;
+        if (!gate) { values.push(0, 0); continue; }
+        const x = gate.x - position.x;
+        const z = gate.z - position.z;
+        values.push((forward.x * x + forward.z * z) / 100, (forward.z * x - forward.x * z) / 100);
+      }
+      const origin = { ...position, y: position.y + 0.5 };
+      for (const angle of [-0.8, -0.4, 0, 0.4, 0.8]) {
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const movement = { x: 20 * (forward.x * cos + forward.z * sin), y: 0,
+          z: 20 * (forward.z * cos - forward.x * sin) };
+        const hit = this.track.rayQuery(origin, movement, true);
+        values.push(hit ? Math.min(1, Math.hypot(hit.point.x - origin.x, hit.point.z - origin.z) / 20) : 1);
+      }
     }
     return values;
   }

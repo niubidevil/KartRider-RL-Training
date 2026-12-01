@@ -24,13 +24,21 @@ def validated(overrides=None):
                 valid = len(set(entries)) == len(entries)
         if not valid:
             raise ValueError(f'Invalid training setting: {key}')
-    if values['nSteps'] % values['batchSize'] or values['evaluationInterval'] % values['nSteps']:
-        raise ValueError('Rollout size must be divisible by batch size and divide the evaluation interval.')
-    if values['earlyPatience'] and not values['evaluationInterval']:
-        raise ValueError('Early stopping requires periodic evaluation.')
+    if (values['nSteps'] % values['batchSize'] or values['evaluationInterval'] % values['nSteps'] or
+            values['nSteps'] % values['environments']):
+        raise ValueError('Rollout size must divide evaluation intervals and be divisible by batch size and environment count.')
+    if (values['earlyPatience'] or values['regressionPatience']) and not values['evaluationInterval']:
+        raise ValueError('Stopping after evaluation requires a periodic evaluation interval.')
+    if values['multiHeadActions'] and not values['instant']:
+        raise ValueError('Five action heads require the instant acceleration action.')
     return values
 
 
 def driving_contract(values, mode):
     return (values['engineGrade'], values['fullTicks'] if mode == 'full' else values['speedTicks'],
             mode == 'full' and values['instant'], values['startBoost'], values['nitroInventory'])
+
+
+def policy_contract(values, mode):
+    return (*driving_contract(values, mode), values['originalVehicle'],
+            mode == 'full' and values['extendedObservation'], mode == 'full' and values['multiHeadActions'])

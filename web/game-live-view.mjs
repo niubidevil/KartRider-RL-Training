@@ -144,7 +144,7 @@ export function initializeGameLive() {
             laps.textContent = lapTimes.map((time, index) => '第 ' + (index + 1) + ' 圈 ' + clock(time)).join(' · ');
           }
         },
-        finish({ state, settings, outcome, edges, ticksPerAction, cruise }) {
+        finish({ state, settings, outcome, edges, ticksPerAction, cruise, raceProtocol }) {
           if (signal.aborted) return;
           const recorded = source.record;
           const completedLaps = Math.max(0, state.lap - 1);
@@ -158,10 +158,13 @@ export function initializeGameLive() {
           pause.disabled = true;
           if (recorded) {
             feedback.textContent = (state.finished ? '实际完赛 ' : '播放结束 · 未完赛 ') + clock(state.timeMs) +
-              ' · 原记录 ' + clock(recorded.durationMs) + (same ? '' : ' · 结果与记录有差异');
+              (recorded.importInfo?.timing === 'scheduled-go-v1'
+                ? ' · 参考发车计时 ' + clock(recorded.durationMs - recordFrameMs)
+                : ' · 原记录 ' + clock(recorded.durationMs)) + (same ? '' : ' · 结果与记录有差异');
           } else {
             completed = { ...keyRecording({ ...identity, ...settings, controlMs: ticksPerAction * recordFrameMs, cruise },
-              edges, outcome, state.timeMs), stage: 'practice', crashes: state.crashes, section: state.section, completedLaps };
+              edges, outcome, state.timeMs), stage: 'practice', crashes: state.crashes, section: state.section, completedLaps,
+              ...(raceProtocol ? { raceProtocol } : {}) };
             save.hidden = false;
             feedback.textContent = '模型' + (state.finished ? '完赛 ' : '结束 · 未完赛 ') + clock(state.timeMs);
           }
@@ -193,6 +196,10 @@ export function initializeGameLive() {
     try {
       const { ids } = await post('/api/records', record);
       if (completed !== record) return;
+      if (!ids.length) {
+        feedback.textContent = '按单局保留设置，本局未入库。';
+        return;
+      }
       dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: '', id: ids[0] } }));
       feedback.textContent = '本局已保存。';
       save.hidden = true;

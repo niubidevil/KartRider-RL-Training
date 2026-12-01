@@ -1,0 +1,14 @@
+{
+  "version": "legal-handover-v1",
+  "cruise": 150,
+  "standard": { "id": "standard-v1", "steps": [] },
+  "patterns": [
+    { "id": "forward", "before": [], "hold": 4 },
+    { "id": "correct-left", "before": [[3, 5]], "hold": 4 },
+    { "id": "correct-right", "before": [[3, 6]], "hold": 4 },
+    { "id": "brake-tap", "before": [[5, 4], [2, 8]], "hold": 4 },
+    { "id": "lift", "before": [[3, 4]], "hold": 0 }
+  ],
+  "debugHoldTicks": [6, 9, 13, 15, 17],
+  "qualificationHoldTicks": [4, 8, 12, 16]
+}

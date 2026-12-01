@@ -10,6 +10,7 @@ export const mirror = gameMirror;
 export const archiveFile = name => new URL('p3553/' + name, mirror);
 export const readArchiveIndex = async () => assetIndex();
 const verified = new Map();
+let libraryPromise;
 
 async function source(name, path = archiveFile(name)) {
   const { size, mtimeMs, ctimeMs } = await stat(path);
@@ -46,6 +47,33 @@ async function source(name, path = archiveFile(name)) {
       };
     },
   };
+}
+
+export function originalAssetSources() {
+  return [...assetsManifest().values()].map(({ name, size }) => ({
+    name, size,
+    arrayBuffer: async () => (await source(name)).arrayBuffer(),
+    slice: (start = 0, end = size) => ({
+      arrayBuffer: async () => (await source(name)).slice(start, end).arrayBuffer(),
+    }),
+  }));
+}
+
+export function loadOriginalLibrary() {
+  return libraryPromise ??= (async () => {
+    const index = JSON.parse(JSON.stringify(assetIndex()),
+      (_key, value) => value?.$u8 ? Uint8Array.from(Buffer.from(value.$u8, 'base64')) : value);
+    // The generated module probes preload support when imported outside a browser.
+    const installDocument = globalThis.document === undefined;
+    if (installDocument) globalThis.document = { createElement: () => ({ relList: { supports: () => true } }) };
+    let Sw;
+    try {
+      ({ Sw } = await import('../.runtime/KartSim-main/client/src/generated/library.js'));
+    } finally {
+      if (installDocument) delete globalThis.document;
+    }
+    return Sw.load(originalAssetSources(), undefined, index);
+  })().catch(error => { libraryPromise = undefined; throw error; });
 }
 
 export async function archiveReader(name, wanted) {
