@@ -46,7 +46,7 @@
     },
     {
       "project": "web-sim",
-      "lockSha256": "6edc05e81ff98c3e626d5bfd72a16b338c1e8cf85d3aa400dc2be2ebf9877027",
+      "lockSha256": "f69ce6af277ecd242aad5782e69b638b738f3577dea0bb5563ce9ee36aaaa1b2",
       "probe": "node_modules/onnxruntime-web/package.json"
     }
   ],

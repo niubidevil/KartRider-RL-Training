@@ -1,5 +1,5 @@
 {
-  "name": "ppkdc-web-runtime",
+  "name": "kartrider-rl-training-web-runtime",
   "private": true,
   "dependencies": {
     "onnxruntime-web": "1.31.1"

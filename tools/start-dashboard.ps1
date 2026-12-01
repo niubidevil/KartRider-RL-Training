@@ -27,7 +27,7 @@ if (!$node) {
                     '缺少 Node.js。安装 Node.js 24 或更新的 LTS 版本，重新打开 PowerShell 后启动。'
                 }
                 $body = [Text.Encoding]::UTF8.GetBytes(
-                    "<!doctype html><meta charset=utf-8><title>训练环境准备</title><main><h1>训练环境准备</h1><p>$result</p><p><a href='https://nodejs.org/zh-cn/download'>Node.js 安装入口</a></p><p><a href='/'>复检</a></p></main>"
+                    "<!doctype html><meta charset=utf-8><title>训练环境准备 · KartRider 强化训练</title><main><h1>训练环境准备</h1><p>$result</p><p><a href='https://nodejs.org/zh-cn/download'>Node.js 安装入口</a></p><p><a href='/'>复检</a></p></main>"
                 )
                 $headers = @('HTTP/1.1 200 OK', 'Content-Type: text/html; charset=utf-8',
                     "Content-Length: $($body.Length)", 'Connection: close', '', '')
