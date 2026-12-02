@@ -35,6 +35,8 @@ class MigrationTests(unittest.TestCase):
         plan = self.source / DOWNLOAD_LIST
         plan.parent.mkdir(parents=True)
         plan.write_bytes((ROOT / DOWNLOAD_LIST).read_bytes())
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            (self.source / name).write_bytes((ROOT / name).read_bytes())
         self.reference = self.source / "参考资料/UI图.png"
         self.reference.parent.mkdir()
         self.reference.write_bytes(b"local-interface-reference")
@@ -52,6 +54,8 @@ class MigrationTests(unittest.TestCase):
         with ZipFile(self.package) as archive:
             self.assertTrue(set(self.downloadable).isdisjoint(archive.namelist()))
             self.assertEqual(archive.read(DOWNLOAD_LIST), (ROOT / DOWNLOAD_LIST).read_bytes())
+            for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+                self.assertEqual(archive.read(name), (ROOT / name).read_bytes())
             archive.extractall(self.target)
         self.assertTrue((self.target / HOLD).is_file())
         self.assertEqual((self.target / PERSONAL_RECORDS).read_text(encoding="utf-8"), '{"village_R01":92320}')

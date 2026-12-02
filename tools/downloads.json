@@ -28,6 +28,9 @@
     "target": "参考资料/Launcher_V2-main.zip"
   },
   "p3553": {
+    "releaseBase": "https://github.com/niubidevil/KartRider-RL-Training/releases/download/",
+    "releasePage": "https://github.com/niubidevil/KartRider-RL-Training/releases/tag/p3553-51cf8d8b",
+    "releaseIndex": "https://raw.githubusercontent.com/niubidevil/KartRider-RL-Training/refs/tags/p3553-51cf8d8b/tools/p3553-release-index.json",
     "urlBase": "https://media.githubusercontent.com/media/kbl13350/KartSim/b506105df7f7891520296afed2d97b8eb62cf06d/mirror/p3553/",
     "manifest": "__p3553/resources",
     "manifestSha256": "6db458ab24c29a716a693c65392734ab1e073bf8478f5bbdb83a27f1f04c2bb3",

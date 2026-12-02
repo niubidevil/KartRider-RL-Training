@@ -18,7 +18,7 @@ import { createRace, decodeSelectedTrack } from './kartsim.mjs';
 import { loadNodeRoad } from './load-node.mjs';
 import { archiveReader, loadOriginalLibrary } from './archive-files.mjs';
 import { gameRevision } from './game-version.mjs';
-import { upstreamAssetBytes } from './original-resources.mjs';
+import { assetSource, upstreamAssetBytes } from './original-resources.mjs';
 import { assetPresent, assetsManifest, hashValue, installedAsset, needsResourceCheck, registry, resourceFile, resourceId,
   trackFiles, vehicleFiles, vehicleIdentity, writeRegistry } from './resource-state.mjs';
 
@@ -27,8 +27,6 @@ const groups = {
   vehicles: { list: allVehicles, get: value => vehicleById(Number(value)), dependencies: vehicleFiles,
     availability: vehicleAvailability },
 };
-const assetRepository = process.env.PPKDC_ASSET_GITHUB ?? 'kbl13350/KartSim';
-const assetRef = process.env.PPKDC_ASSET_GITHUB_REF ?? gameRevision;
 let trackPicker;
 
 function group(type) {
@@ -150,11 +148,7 @@ export async function importContainer(name, input) {
 async function fetchAsset(name, markPending) {
   const info = assetsManifest().get(name);
   if (assetPresent(name) && await verifyFile(installedAsset(name), info)) return;
-  if (!/^[\w.-]+\/[\w.-]+$/.test(assetRepository) || !/^[\w-][\w.-]*$/.test(assetRef)) {
-    throw new TypeError('GitHub 资源仓库或版本引用无效。');
-  }
-  const upstream = 'https://media.githubusercontent.com/media/' + assetRepository + '/' + assetRef + '/mirror/p3553/';
-  await saveAsset(name, Readable.from(upstreamAssetBytes(info, upstream), { objectMode: false }), markPending);
+  await saveAsset(name, Readable.from(upstreamAssetBytes(info, assetSource(info, gameRevision)), { objectMode: false }), markPending);
 }
 
 export async function prepareNativeAssets(names) {

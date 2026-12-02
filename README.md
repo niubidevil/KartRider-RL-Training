@@ -31,7 +31,7 @@ KartRider 强化训练是一个非官方的《跑跑卡丁车》AI 驾驶训练�
 .\tools\start-dashboard.cmd
 ```
 
-下载版本、校验值和恢复步骤见[环境与迁移下载清单](./Docs/迁移下载清单.md)。
+固定版本的 p3553 地图、车型和其他游戏资源由本项目的 GitHub Release 提供。补一张地图或一辆车时，训练台按清单取对应容器并核对 SHA-256。离线安装也可下载 Release 中的全部 ZIP，把内容解压到 `.runtime/KartSim-main/mirror/p3553/`。游戏素材的权利归原权利人。[游戏资源下载](https://github.com/niubidevil/KartRider-RL-Training/releases/tag/p3553-51cf8d8b) · [下载版本、校验与恢复](./Docs/迁移下载清单.md)
 
 ## 训练第一个车手
 

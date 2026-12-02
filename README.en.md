@@ -26,6 +26,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\prepare-portable
 2. For the full game asset set, select **下载并校验完整赛道资源**. The full p3553 download is about 4.7 GB. [Setup and migration details, in Chinese](./Docs/迁移下载清单.md)
 3. Select **复检** to check the installation, then **启动训练台** to start the dashboard. On later visits, run `.\tools\start-dashboard.cmd` from the project directory. [Training dashboard on port 8790](http://127.0.0.1:8790/web/)
 
+The project hosts the pinned p3553 game assets as ZIPs in a GitHub Release. The dashboard can fetch just the containers needed for a track or kart and checks their SHA-256. For offline asset installation, extract the release ZIPs into `.runtime/KartSim-main/mirror/p3553/`. The game assets remain the property of their respective rights holders. [Game asset release](https://github.com/niubidevil/KartRider-RL-Training/releases/tag/p3553-51cf8d8b)
+
 ## Train your first driver
 
 1. Open **训练 → 新建任务** (Training → New task). Choose **新建模型**, give the model a name, and keep the default track **城镇高速公路** (`village_R01`) and kart **正义 HT+** (`373`). The default time trial runs for two laps.

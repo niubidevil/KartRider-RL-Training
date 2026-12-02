@@ -1,7 +1,7 @@
 """Prepare an isolated, compatible KartSim revision for the local control panel."""
 
 import argparse
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -9,7 +9,8 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from urllib.request import urlopen
+from urllib.parse import quote, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +19,22 @@ BUILTIN = RUNTIME / "KartSim-main"
 VERSIONS = RUNTIME / "game-versions"
 DOWNLOAD_LIMIT = 640 * 1024 * 1024
 INSTALL_LIMIT = 768 * 1024 * 1024
+RANGE_SIZE = 8 * 1024 * 1024
+RELEASE_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com",
+                 "github-releases.githubusercontent.com"}
+
+
+class ReleaseRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, newurl):
+        target = urlsplit(newurl)
+        if (urlsplit(request.full_url).netloc != "github.com" or target.scheme != "https" or
+                target.netloc not in RELEASE_HOSTS):
+            raise ValueError("GitHub Release 返回了无效的资源重定向。")
+        if target.netloc == "release-assets.githubusercontent.com" and request.has_header("Range"):
+            # Keep different byte ranges distinct in intermediary caches, also after the redirect.
+            span = request.get_header("Range").removeprefix("bytes=")
+            newurl = target._replace(query=(target.query + "&" if target.query else "") + "range=" + span).geturl()
+        return super().redirect_request(request, response, code, message, headers, newurl)
 
 
 def node_binary():
@@ -101,6 +118,34 @@ def prepare_dependencies(node, output):
                    cwd=client, check=True)
 
 
+def probe_requests(revision, asset):
+    name = asset["name"]
+    size = asset["size"]
+    index = json.loads((ROOT / "tools/p3553-release-index.json").read_text(encoding="utf-8"))
+    entry = index["files"].get(name)
+    if entry and entry[:2] == [asset["sha256"], asset["size"]]:
+        _, size, pack, offset = entry
+        total = index["packs"][pack]
+        if type(offset) is not int or type(total) is not int or offset < 0 or size <= 0 or offset + size > total:
+            raise ValueError("项目资源分包索引无效。")
+        base = json.loads((ROOT / "tools/downloads.json").read_text(encoding="utf-8"))["p3553"]["releaseBase"]
+        url = f"{base}{quote(index['release'], safe='')}/{quote(pack, safe='')}"
+        packed = True
+    else:
+        url = f"https://media.githubusercontent.com/media/kbl13350/KartSim/{revision}/mirror/p3553/{quote(name, safe='')}"
+        if size <= RANGE_SIZE:
+            yield Request(url), None, size
+            return
+        offset, total = 0, size
+        packed = False
+    for consumed in range(0, size, RANGE_SIZE):
+        count = min(RANGE_SIZE, size - consumed)
+        start = offset + consumed
+        span = f"{start}-{start + count - 1}"
+        address = f"{url}?range={span}" if packed else url
+        yield Request(address, headers={"Range": "bytes=" + span}), f"bytes {span}/{total}", count
+
+
 def ensure_probe_asset(revision, output, name):
     manifest = json.loads((output / "mirror/__p3553/resources").read_text(encoding="utf-8"))
     known = next(row for row in manifest["files"] if row["name"] == name)
@@ -108,16 +153,26 @@ def ensure_probe_asset(revision, output, name):
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_file() and target.stat().st_size == known["size"]:
         with target.open("rb") as content:
-            if sha256(content.read()).hexdigest() == known["sha256"]:
+            if file_digest(content, "sha256").hexdigest() == known["sha256"]:
                 return
-    address = f"https://media.githubusercontent.com/media/kbl13350/KartSim/{revision}/mirror/p3553/{name}"
-    with urlopen(address, timeout=35) as response:
-        data = response.read(known["size"] + 1)
-    if len(data) != known["size"] or sha256(data).hexdigest() != known["sha256"]:
-        raise ValueError(f"验证所需的资源 {name} 与所选版本清单不符。")
-    temporary = target.with_suffix(".ppkdc-probe.part")
-    temporary.write_bytes(data)
-    temporary.replace(target)
+    opener = build_opener(ReleaseRedirect())
+    with TemporaryDirectory(dir=target.parent) as staging:
+        temporary = Path(staging) / "download.part"
+        digest = sha256()
+        with temporary.open("xb") as out:
+            for request, expected_range, count in probe_requests(revision, known):
+                with opener.open(request, timeout=35) as response:
+                    if (response.status != (206 if expected_range else 200) or
+                            expected_range and response.headers.get("Content-Range") != expected_range):
+                        raise ValueError(f"资源 {name} 的下载响应与请求的字节范围不符。")
+                    data = response.read(count + 1)
+                if len(data) != count:
+                    raise ValueError(f"资源 {name} 的下载长度与清单不符。")
+                digest.update(data)
+                out.write(data)
+        if digest.hexdigest() != known["sha256"]:
+            raise ValueError(f"验证所需的资源 {name} 与所选版本清单不符。")
+        temporary.replace(target)
 
 
 def probe(node, revision, output):

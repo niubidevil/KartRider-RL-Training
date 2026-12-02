@@ -24,7 +24,7 @@ GENERATION = re.compile(r"[0-9]{12}-[a-f0-9]{8}")
 TRAIN_RECORD = re.compile(r"train-([0-9]{12})(?:-[a-f0-9]{8})?\.json")
 RESOURCE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,92}")
 DIRECTORIES = ("Docs", "test", "tools", "training", "web", "web-sim", "runs")
-ROOT_FILES = ("AGENTS.md", ".gitignore")
+ROOT_FILES = ("AGENTS.md", ".gitignore", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "README.en.md", "CONTRIBUTING.md")
 PERSONAL_RECORDS = ".runtime/jobs/preferences/personal-times.json"
 LOCAL_REFERENCES = (
     "参考资料/AAA关于V8Context的一些思路与资料.docx",
