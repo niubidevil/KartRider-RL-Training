@@ -1,4 +1,4 @@
-import { clock, get, post, request } from './shared.mjs';
+import { raceClock as clock, get, post, request } from './shared.mjs';
 import { selectionTitle } from './race-selection.mjs';
 
 const historical = { complete: '已完成', ended: '已结束', failed: '失败', paused: '已暂停', imported: '已导入' };
@@ -7,53 +7,63 @@ const time = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: '
 const node = (tag, text = '') => Object.assign(document.createElement(tag), { textContent: text });
 const button = (text, onclick) => Object.assign(node('button', text), { type: 'button', onclick });
 
-export function watchGame({ run, id }) {
-  dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: run ?? '', id } }));
+export function watchGame({ run, id }, trigger) {
+  dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: run ?? '', id, trigger } }));
 }
 
-function render(container, entries, selectedRecord) {
-  const expanded = new Set([...container.querySelectorAll('details[data-history-id][open]')].map(item => item.dataset.historyId));
+function playButton(record) {
+  const play = button(`播放第 ${record.rank} 名 · ${clock(record.durationMs)}`, () => watchGame(record, play));
+  play.dataset.action = 'play-' + record.id;
+  return play;
+}
+
+function render(container, entries, selectedRecord, restoring) {
   if (!entries.length) {
     container.replaceChildren(node('p', '暂无符合条件的训练记录。'));
     return;
   }
-  const wrap = Object.assign(node('div'), { className: 'table-wrap task-table-wrap history-table', tabIndex: 0 });
-  wrap.setAttribute('aria-label', '训练记录列表');
-  const table = node('table');
-  const headings = ['模型', '地图 / 车型', '最佳完赛', '最近测跑', '训练量', '种子', '开始时间', '状态', '游戏记录'];
-  const header = table.createTHead().insertRow();
-  for (const text of headings) {
-    header.append(Object.assign(node('th', text), { scope: 'col' }));
-  }
-  const body = table.createTBody();
+  const list = Object.assign(node('ul'), { className: 'model-history-list' });
+  list.setAttribute('aria-label', '训练记录');
   let selected;
   for (const entry of entries) {
-    const row = body.insertRow();
-    const identity = node('div', selectionTitle(entry));
+    const row = node('li');
+    row.dataset.historyId = entry.id;
+    const head = Object.assign(node('div'), { className: 'model-history-summary' });
+    const identity = Object.assign(node('div'), { className: 'history-route' });
     const image = node('img');
     image.src = '/api/track/photo?track=' + encodeURIComponent(entry.track ?? 'village_R01');
     image.alt = '';
     image.loading = 'lazy';
     image.onerror = () => { image.hidden = true; };
-    identity.className = 'history-route';
-    identity.prepend(image);
-    row.insertCell().textContent = entry.label;
-    row.insertCell().append(identity);
-    for (const value of [clock(entry.best), entry.last?.outcome === 'finished' ? clock(entry.last.timeMs) : entry.last ? '未完赛' : '—',
-      `${entry.steps} 步 · ${entry.races} 局${entry.trainingSeconds ? ` · 计划 ${Number((entry.trainingSeconds / 3600).toFixed(2))} 小时` : ''}`,
-      entry.seed ?? '—', entry.start ? time.format(new Date(entry.start)) : '未记录',
-      states[entry.status] ?? entry.status]) row.insertCell().textContent = value;
+    const title = node('div');
+    title.append(node('strong', selectionTitle(entry)), node('small', [
+      states[entry.status] ?? entry.status, entry.start ? time.format(new Date(entry.start)) : '开始时间未记录',
+    ].join(' · ')));
+    identity.append(image, title);
+    const score = node('div');
+    score.append(node('small', '最佳完赛'), Object.assign(node('strong', clock(entry.best)), { className: 'history-best' }));
+    head.append(identity, score);
+    const match = entry.records.find(record => record.id === selectedRecord);
+    const featured = match ?? entry.records[0];
+    if (featured) {
+      const play = playButton(featured);
+      play.className = 'primary';
+      head.append(play);
+      if (match) selected = play;
+    }
 
     const details = node('details');
     details.dataset.historyId = entry.id;
-    const key = entry.records.some(game => game.id === selectedRecord);
-    const summary = node('summary', `${entry.records.length} 条 · 详情`);
-    details.append(summary);
-    if (key) {
-      details.open = true;
-      selected = summary;
-    } else details.open = expanded.has(entry.id);
+    details.append(node('summary', `训练详情 · ${entry.records.length} 条游戏记录`));
+    details.open = !restoring && Boolean(match);
     const notes = node('div');
+    const metrics = node('dl');
+    for (const [label, value] of [
+      ['最近测跑', entry.last?.outcome === 'finished' ? clock(entry.last.timeMs) : entry.last ? '未完赛' : '—'],
+      ['训练量', `${entry.steps} 步 · ${entry.races} 局${entry.trainingSeconds ? ` · 计划 ${Number((entry.trainingSeconds / 3600).toFixed(2))} 小时` : ''}`],
+      ['种子', entry.seed ?? '未记录'],
+    ]) metrics.append(node('dt', label), node('dd', value));
+    notes.append(metrics);
     notes.append(node('p', `${entry.completeCount} / ${entry.evaluationCount} 场测跑完赛`));
     if (!entry.records.length && entry.completeCount) notes.append(node('p', '该次训练的回放已移出前十或未随旧档保存。'));
     if (entry.source) notes.append(node('p', [entry.source.run, entry.source.generation,
@@ -61,10 +71,7 @@ function render(container, entries, selectedRecord) {
     if (entry.checkpoints.length) notes.append(node('p', `封存 ${entry.checkpoints.map(checkpoint => checkpoint.steps + ' 步').join('、')}`));
     if (entry.imported) notes.append(node('p', '由模型 ZIP 导入'));
     const actions = Object.assign(node('div'), { className: 'actions' });
-    for (const record of entry.records) actions.append(button(`观看第 ${record.rank} 名 · ${clock(record.durationMs)}`, () => {
-      get('model-history-dialog').close();
-      watchGame(record);
-    }));
+    for (const record of entry.records) if (record !== featured) actions.append(playButton(record));
     if (entry.canResume) actions.append(button('接着练', () => {
       get('model-history-dialog').close();
       dispatchEvent(new CustomEvent('ppkdc-history-job', { detail: { run: entry.run, resume: true } }));
@@ -91,8 +98,7 @@ function render(container, entries, selectedRecord) {
           const result = await post('/api/records/retest', { run: entry.run, generation: checkpoint.generation });
           status.textContent = result.id ? '重测完成。' : '重测完成，未进入同赛制前十。';
           if (result.id && retest.isConnected && (!retest.closest('dialog') || get('model-history-dialog').open)) {
-            get('model-history-dialog').close();
-            watchGame({ run: entry.run, id: result.id });
+            watchGame({ run: entry.run, id: result.id }, retest);
           }
         } catch (error) { status.textContent = error.message; }
         finally { retest.disabled = false; }
@@ -105,11 +111,11 @@ function render(container, entries, selectedRecord) {
     settings.append(node('pre', entry.settings ? JSON.stringify({ learningRate: entry.learningRate, ...entry.settings }, null, 2) : '未记录'));
     notes.append(settings);
     details.append(notes);
-    row.insertCell().append(details);
+    row.append(head, details);
+    list.append(row);
   }
-  wrap.append(table);
-  container.replaceChildren(wrap);
-  if (selected) selected.focus();
+  container.replaceChildren(list);
+  if (selected && !restoring) selected.focus();
 }
 
 export function initializeModelHistory() {
@@ -117,6 +123,8 @@ export function initializeModelHistory() {
   let modalRequest = 0;
   addEventListener('ppkdc-model-history', async ({ detail }) => {
     const sequence = ++modalRequest;
+    dialog.dataset.modelId = detail.id;
+    dialog.dataset.sourceRecord = detail.recordId ?? '';
     const content = get('model-history-content');
     content.textContent = '正在读取训练历史。';
     get('model-history-label').textContent = '';
@@ -125,7 +133,7 @@ export function initializeModelHistory() {
       const data = await (await request(`/api/models/${encodeURIComponent(detail.id)}/history`)).json();
       if (sequence !== modalRequest || !dialog.open) return;
       get('model-history-label').textContent = data.label;
-      render(content, data.history.map(item => ({ ...item, label: data.label })), detail.recordId);
+      render(content, data.history, detail.recordId, detail.restoring);
     } catch (error) {
       if (sequence === modalRequest && dialog.open) content.textContent = error.message;
     }

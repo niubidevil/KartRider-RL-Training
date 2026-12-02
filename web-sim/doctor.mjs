@@ -33,16 +33,19 @@ export async function inspectEnvironment(root, python, port) {
         'import json,struct,sys,torch,gymnasium,numpy,onnx,stable_baselines3',
         'print(json.dumps({"python":sys.version.split()[0],"torch":torch.__version__,',
         '"ppo":stable_baselines3.__version__,"cuda":torch.cuda.is_available(),',
-        '"bits":8*struct.calcsize("P"),"cpu":torch.ones(1).sum().item()}))',
-      ].join('\n')], { timeout: 25_000, windowsHide: true, maxBuffer: 8192 });
+        '"devices":[torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())],',
+        '"cudaRuntime":torch.version.cuda,"bits":8*struct.calcsize("P"),"cpu":torch.ones(1).sum().item()}))',
+      ].join('\n')], { timeout: 60_000, windowsHide: true, maxBuffer: 8192 });
       const result = JSON.parse(stdout);
       if (!result.python.startsWith('3.12.') || result.bits !== 64) {
         return row('Python 与 PPO', false, `当前 Python ${result.python}（${result.bits} 位），需要 64 位 Python 3.12。`,
           'tools/prepare-training.ps1');
       }
-      return row('Python 与 PPO', result.cpu === 1,
+      const check = row('Python 与 PPO', result.cpu === 1,
         'Python ' + result.python + ' · PyTorch ' + result.torch + ' · SB3 ' + result.ppo +
         (result.cuda ? ' · CPU 和 CUDA 训练可用' : ' · 当前运行时支持 CPU 训练'));
+      check.compute = { cuda: result.cuda, cudaRuntime: result.cudaRuntime, devices: result.devices, torch: result.torch };
+      return check;
     } catch {
       return row('Python 与 PPO', false, '缺少可运行的 Python 或训练依赖。', 'tools/prepare-training.ps1');
     }
@@ -69,24 +72,28 @@ export async function inspectEnvironment(root, python, port) {
   const readyTracks = tracks.filter(track => !track.reason).length;
   const missingTracks = tracks.filter(track => track.reason?.startsWith('缺失或大小异常')).length;
   const readyVehicles = vehicles.filter(kart => !kart.reason).length;
+  const checks = [
+    row('Node.js', Number(process.versions.node.split('.')[0]) >= 24, process.version),
+    row('控制台端口', true, '127.0.0.1:' + port + ' 已响应'),
+    row('KartSim 游戏端', existsSync(join(client, 'src', 'generated', 'vehicle.js')),
+      gameRevision, 'tools/prepare-web.ps1'),
+    row('多图车训练资源', readyTracks > 0 && readyVehicles > 0,
+      `${readyTracks}/${tracks.length} 张赛道 · ${readyVehicles}/${vehicles.length} 款车可选 · ${missingTracks} 项缺少本地容器`,
+      readyTracks === 0 ? '在资源管理中下载或导入所需地图。' : null),
+    row('KartSim 原版 3D 资源', null, original
+      ? `原版页面联调用 · ${original.ready}/${original.total} 个文件大小匹配。`
+      : '原版页面联调用 · 无法读取 p3553 清单。', 'node tools/check-kartsim-assets.mjs'),
+    row('仿真与推理依赖',
+      existsSync(join(client, 'node_modules', 'tsx', 'dist', 'loader.mjs')) &&
+      existsSync(join(root, 'web-sim', 'node_modules', 'onnxruntime-web', 'package.json')),
+      'KartSim 固定步进与 ONNX Runtime Web', 'tools/prepare-web.ps1'),
+    training, storage, localGame,
+  ];
+  const missing = checks.filter(check => check.ready === false).map(check => check.name);
   return {
-    machine: hostname(), platform: platform(), cpus: availableParallelism(), port,
-    checks: [
-      row('Node.js', Number(process.versions.node.split('.')[0]) >= 24, process.version),
-      row('控制台端口', true, '127.0.0.1:' + port + ' 已响应'),
-      row('KartSim 游戏端', existsSync(join(client, 'src', 'generated', 'vehicle.js')),
-        gameRevision, 'tools/prepare-web.ps1'),
-      row('多图车训练资源', readyTracks > 0 && readyVehicles > 0,
-        `${readyTracks}/${tracks.length} 张赛道 · ${readyVehicles}/${vehicles.length} 款车可选 · ${missingTracks} 项缺少本地容器`,
-        readyTracks === 0 ? '在资源管理中下载或导入所需地图。' : null),
-      row('KartSim 原版 3D 资源', null, original
-        ? `原版页面联调用 · ${original.ready}/${original.total} 个文件大小匹配。`
-        : '原版页面联调用 · 无法读取 p3553 清单。', 'node tools/check-kartsim-assets.mjs'),
-      row('仿真与推理依赖',
-        existsSync(join(client, 'node_modules', 'tsx', 'dist', 'loader.mjs')) &&
-        existsSync(join(root, 'web-sim', 'node_modules', 'onnxruntime-web', 'package.json')),
-        'KartSim 固定步进与 ONNX Runtime Web', 'tools/prepare-web.ps1'),
-      training, storage, localGame,
-    ],
+    machine: hostname(), platform: platform(), cpus: availableParallelism(), port, checks,
+    readiness: { ready: !missing.length, playback: missing.every(name => name === 'Python 与 PPO'),
+      missing, checkedAt: new Date().toISOString() },
+    compute: training.compute ?? { cuda: false, devices: [] },
   };
 }

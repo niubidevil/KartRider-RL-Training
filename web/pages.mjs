@@ -3,7 +3,21 @@ const routes = new Set(sections.flatMap(section => section.dataset.page.split(' 
 export let page = 'overview';
 
 export function initializePages() {
+  const menu = document.getElementById('menu-toggle');
+  const bar = menu.closest('header');
+  function setMenu(open) {
+    menu.setAttribute('aria-expanded', String(open));
+    bar.toggleAttribute('data-menu-open', open);
+  }
+  menu.onclick = () => setMenu(!bar.hasAttribute('data-menu-open'));
+  bar.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && bar.hasAttribute('data-menu-open')) { setMenu(false); menu.focus(); }
+  });
+  bar.querySelector('nav').addEventListener('click', event => {
+    if (event.target.closest('a') && bar.hasAttribute('data-menu-open')) { setMenu(false); menu.focus(); }
+  });
   function show() {
+    setMenu(false);
     const hash = location.hash.slice(1);
     const parent = document.getElementById(hash)?.closest('[data-page]');
     const options = parent?.dataset.page.split(' ');

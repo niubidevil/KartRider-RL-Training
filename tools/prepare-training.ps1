@@ -21,7 +21,16 @@ function Test-InstallerHash($path) {
 if (!$Python) {
     $environment = Join-Path $project $plan.venv
     $existing = Join-Path $environment 'Scripts/python.exe'
+    $usable = $false
     if (Test-Path -LiteralPath $existing -PathType Leaf) {
+        try {
+            & $existing -c "import sys,struct; sys.exit(sys.version_info[:2] != (3,12) or struct.calcsize('P') != 8)" *> $null
+            $usable = $LASTEXITCODE -eq 0
+        } catch {
+            $usable = $false
+        }
+    }
+    if ($usable) {
         $Python = $existing
     } else {
         $target = Join-Path $project $plan.target

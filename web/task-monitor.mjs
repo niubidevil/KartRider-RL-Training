@@ -67,7 +67,10 @@ function score(title, row, compare) {
   stats.append(metric('碰撞', shown(row?.crashes, ' 次')), metric('油量', Number.isFinite(row?.endGauge) ? (row.endGauge * 100).toFixed(1) + '%' : '—'),
     metric('末500m', Number.isFinite(row?.final500Ms) ? (row.final500Ms / 1000).toFixed(3) + ' 秒' : '—'),
     metric('库存', shown(row?.endNitro, ' 个')));
-  box.append(head, stats);
+  const details = element('details');
+  details.dataset.metric = title;
+  details.append(element('summary', '驾驶指标'), stats);
+  box.append(head, details);
   return box;
 }
 
@@ -100,6 +103,7 @@ export function performancePanel(job, parent) {
   const best = monitor.best ?? (Number.isFinite(bestTime(job)) ? { outcome: 'finished', timeMs: bestTime(job) } : null);
   const latest = monitor.last ?? recent.at(-1);
   const panel = element('div', '', 'task-performance');
+  if (!best && !latest && !recent.length) return element('p', '等待首次正式成绩', 'waiting-score');
   const scores = element('section');
   scores.setAttribute('aria-label', '成绩表现');
   scores.append(element('h4', '成绩'), score('最佳', best, delta(best?.timeMs, bestTime(parent), '相对上一代最好')),
@@ -215,8 +219,11 @@ export function currentCard(job, all, { analyze, lineage, inspect, pause, canPau
   const art = element('div', '', 'task-art');
   art.append(thumbnail(job, false), thumbnail(job, true));
   const identity = element('div', '', 'task-identity');
-  const title = element('h3', job.name);
-  title.append(element('span', stateLabel[job.status] ?? job.status, 'task-state'));
+  const title = element('h3', job.modelLabel ?? job.name);
+  title.tabIndex = -1;
+  const badge = element('span', stateLabel[job.status] ?? job.status, 'task-state');
+  badge.dataset.state = job.status;
+  title.append(badge);
   identity.append(title);
   const [current, target, unit] = progressOf(job);
   const pct = target ? Math.min(100, Math.round(100 * current / target)) : null;
@@ -233,11 +240,15 @@ export function currentCard(job, all, { analyze, lineage, inspect, pause, canPau
     label.append(meter, document.createTextNode(' ' + pct + '% · ' + detail));
     meta.append(label);
   }
-  identity.append(meta);
+  const nextSeal = job.status === 'pausing' ? '正在等待当前学习批次封存'
+    : job.automatic && job.targetRaces || job.checkpointRaces ? '本段还剩 ' + Math.max(0, target - current) + ' 局封存'
+    : job.trainingSeconds ? '到时完成当前学习批次并封存' : job.targetRaces ? '下一次封存 · 完成当前学习批次'
+    : job.fixedInterval ? '本段还剩 ' + Math.max(0, target - current) + ' 步封存' : '训练结束或停止时封存';
+  identity.append(meta, element('small', nextSeal));
   const controls = element('div', '', 'actions task-controls');
-  controls.append(...modelDownloads(job), action('成绩分析', () => analyze(job.name)), action('继承链', () => lineage(job.name)));
+  controls.append(action('成绩分析', () => analyze(job.name)));
   if (canPause(job)) {
-    const stop = action('停止', async () => { stop.disabled = true; try { await pause(job.name); } finally { stop.disabled = false; } });
+    const stop = action('封存后停止', async () => { stop.disabled = true; try { await pause(job.name); } finally { stop.disabled = false; } });
     stop.title = '在下次封存后停止，可从历史任务继续';
     controls.append(stop);
   }
@@ -270,8 +281,9 @@ export function currentCard(job, all, { analyze, lineage, inspect, pause, canPau
   const config = element('details');
   config.className = 'task-config';
   config.append(element('summary', '训练参数'), parameters(job));
-  details.append(element('summary', '任务详情'), lines, config, action('查看任务档案', () => inspect(job)));
-  article.append(data, details);
+  details.append(element('summary', '任务详情'), element('p', '任务编号 · ' + job.name), data, lines, config,
+    action('查看任务档案', () => inspect(job)), action('继承链', () => lineage(job.name)), ...modelDownloads(job));
+  article.append(details);
   return article;
 }
 
@@ -282,33 +294,41 @@ export function historyTable(list, rows, actions) {
   }
   const scroll = element('div', '', 'table-wrap task-history-wrap');
   scroll.tabIndex = 0;
-  scroll.setAttribute('aria-label', '历史任务列表，可横向滚动');
+  scroll.setAttribute('aria-label', '历史任务列表');
   const table = element('table', '', 'task-history-table');
   table.setAttribute('aria-label', '历史任务');
   const header = table.createTHead().insertRow();
-  for (const name of ['地图', '车', '最佳完赛', '最后完赛', '执行', '种子', '创建时间', '操作']) header.append(Object.assign(element('th', name), { scope: 'col' }));
+  const columns = ['模型', '地图 / 车型', '状态', '最佳完赛', '最近测跑', '创建时间', '操作'];
+  for (const name of columns) header.append(Object.assign(element('th', name), { scope: 'col' }));
   const body = table.createTBody();
   const previous = list.querySelector('details[open]')?.dataset.historyId;
   const selected = list.contains(document.activeElement) && document.activeElement.closest('tr')?.dataset.job;
-  const left = list.firstElementChild?.scrollLeft ?? 0;
+  const activeControl = document.activeElement.textContent;
   for (const job of rows) {
     const row = body.insertRow();
     row.dataset.job = job.name;
     row.title = job.name;
-    row.insertCell().append(thumbnail(job, false));
-    row.insertCell().append(thumbnail(job, true));
-    for (const cell of [raceClock(bestTime(job)), resultTime(job.monitor?.last), hours(elapsed(job)), job.seed ?? '—', dateLabel(started(job))]) {
-      row.insertCell().textContent = cell;
-    }
+    row.insertCell().append(element('strong', job.modelLabel ?? job.name));
+    const route = row.insertCell();
+    route.append(thumbnail(job, false), element('small', kartTitle(job)));
+    const state = element('span', stateLabel[job.status] ?? '已结束', 'task-state');
+    state.dataset.state = job.status;
+    row.insertCell().append(state);
+    row.insertCell().append(element('strong', raceClock(bestTime(job)), 'history-best'));
+    row.insertCell().textContent = resultTime(job.monitor?.last);
+    row.insertCell().textContent = dateLabel(started(job));
     const details = element('details', '', 'task-menu');
     details.name = 'history-actions';
     details.dataset.historyId = job.name;
     details.open = previous === job.name;
-    const summary = element('summary', '⋯');
+    const summary = element('summary', '更多操作');
     summary.setAttribute('aria-label', job.name + ' 的操作');
     const menu = element('div', '', 'task-menu-items');
     menu.append(element('strong', job.name));
-    if (actions.canResume(job)) menu.append(action('接着练', () => actions.inspect(job, true)));
+    const resume = actions.canResume(job);
+    const primary = resume ? action('接着练', () => actions.inspect(job, true)) : action('查看成绩', () => actions.analyze(job.name));
+    primary.className = 'history-primary';
+    primary.dataset.action = resume ? 'resume' : 'results';
     menu.append(action('成绩分析', () => actions.analyze(job.name)), action('继承链', () => actions.lineage(job.name)), ...modelDownloads(job));
     if (job.liveGeneration && job.versionReady !== false) menu.append(action('实机跑（3D）', () => actions.live(job)));
     if (job.status) menu.append(action('查看任务详情', () => actions.inspect(job)));
@@ -321,10 +341,13 @@ export function historyTable(list, rows, actions) {
         summary.focus();
       }
     });
-    row.insertCell().append(details);
+    row.insertCell().append(primary, details);
+    [...row.cells].forEach((cell, i) => { cell.dataset.label = columns[i]; });
   }
   scroll.append(table);
   list.replaceChildren(scroll);
-  scroll.scrollLeft = left;
-  if (selected) [...body.rows].find(row => row.dataset.job === selected)?.querySelector('summary')?.focus({ preventScroll: true });
+  if (selected) {
+    const row = [...body.rows].find(item => item.dataset.job === selected);
+    [...(row?.querySelectorAll('button,a,summary') ?? [])].find(item => item.textContent === activeControl)?.focus({ preventScroll: true });
+  }
 }

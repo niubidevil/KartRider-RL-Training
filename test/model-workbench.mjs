@@ -105,6 +105,13 @@ try {
     await page.locator('#selection-gallery').getByRole('button', { name: '选择 验收模型', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('#training-model-title').textContent === '验收模型');
     for (const key of drivingKeys) assert.equal(await page.locator('#training [name="' + key + '"]').isChecked(), false);
+    await page.locator('#parameter-mode').selectOption('pro');
+    const protocolSwitch = page.locator('#training [name=startBoost]');
+    await protocolSwitch.check();
+    await page.locator('#launch-hint').filter({ hasText: '沿用封存的驾驶协议' }).waitFor();
+    assert.ok(await page.locator('#training [type=submit]').isDisabled());
+    await protocolSwitch.uncheck();
+    await page.locator('#training [type=submit]:enabled').waitFor();
     await page.locator('#model-picker').click();
     await page.locator('#selection-gallery').getByRole('button', { name: '选择 新建模型', exact: true }).click();
     for (const key of drivingKeys) assert.equal(await page.locator('#training [name="' + key + '"]').isChecked(), true);
@@ -116,10 +123,10 @@ try {
     await page.locator('#data-track').selectOption(config.track);
     await page.locator('#data-kart').selectOption(String(config.kart));
     assert.equal(await page.locator('#history-list tbody tr').count(), 2);
-    await page.getByRole('link', { name: '数据', exact: true }).click();
-    await page.locator('#archive-records li').first().getByRole('button', { name: '对应训练' }).click();
+    await page.getByRole('link', { name: '模型与成绩', exact: true }).click();
+    await page.locator('#archive-records li').first().getByRole('button', { name: '来源训练' }).click();
     const modal = page.getByRole('dialog', { name: '训练历史' });
-    await modal.getByRole('button', { name: '观看第 1 名 · 32.016 秒' }).waitFor();
+    await modal.getByRole('button', { name: '播放第 1 名 · 0:32.016' }).waitFor();
     await page.keyboard.press('Escape');
     assert.equal(await modal.isVisible(), false);
     for (const width of [320, 768, 1024, 1440]) {

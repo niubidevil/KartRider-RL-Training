@@ -63,17 +63,22 @@ try {
   assert.ok(await page.locator('#archive-delete-model').isEnabled());
   await page.locator('#archive-model').selectOption(run);
   const dialog = page.locator('#archive-confirm');
-  await page.locator('#archive-records li').filter({ hasText: '0.128 秒' }).getByRole('button', { name: '删除单局' }).click();
+  async function openModelMenu() { if (!await page.locator('#archive-delete-model').isVisible()) await page.locator('#archive-model-menu summary').click(); }
+  const secondRow = page.locator('#archive-records li').filter({ hasText: '0:00.128' });
+  await secondRow.locator('summary').click();
+  await secondRow.getByRole('button', { name: '删除单局' }).click();
   await dialog.getByRole('button', { name: '确认删除' }).click();
   await page.getByText('游戏记录已删除。', { exact: true }).waitFor();
   await assert.rejects(access(second), { code: 'ENOENT' });
   await assert.rejects(access(manual), { code: 'ENOENT' });
   await access(join(jobs, 'legacy-game-records', run, 'records', 'train-000000000064-aaaaaaaa.json'));
   await access(join(dir, 'policy.zip'));
+  await openModelMenu();
   await page.locator('#archive-delete-model').click();
   await dialog.getByRole('button', { name: '取消' }).click();
   await access(join(dir, 'policy.zip'));
   await access(file);
+  await openModelMenu();
   await page.locator('#archive-delete-model').click();
   await dialog.getByRole('button', { name: '确认删除' }).click();
   await page.getByText('模型及关联数据已删除。', { exact: true }).waitFor();
@@ -82,7 +87,7 @@ try {
   await assert.rejects(access(join(jobs, run + '.log')), { code: 'ENOENT' });
   const modelOption = name => page.locator('#archive-model option[value="' + name + '"]');
   await modelOption(run).waitFor({ state: 'detached' });
-  await page.getByText('暂无已验证的完赛成绩。', { exact: true }).waitFor();
+  await page.locator('#archive-status').filter({ hasText: /首次正式完赛后|暂无独立成绩/ }).waitFor();
   const afterDeletion = await page.request.get(origin + '/api/status');
   assert.ok(afterDeletion.ok());
   const status = await afterDeletion.json();
@@ -92,6 +97,7 @@ try {
   const deletedLog = await page.request.get(origin + '/api/training/' + run + '/log');
   assert.equal(deletedLog.status(), 404);
   await page.locator('#archive-model').selectOption(orphan);
+  await openModelMenu();
   await page.locator('#archive-delete-model').click();
   await dialog.getByRole('button', { name: '确认删除' }).click();
   await modelOption(orphan).waitFor({ state: 'detached' });
@@ -103,6 +109,7 @@ try {
   await page.locator('#archive-model').selectOption('test-checkpoint-only');
   assert.equal(await modelOption(run).count(), 0);
   assert.equal(await modelOption(orphan).count(), 0);
+  await openModelMenu();
   await page.locator('#archive-delete-model').click();
   await dialog.getByRole('button', { name: '确认删除' }).click();
   await page.getByText('模型及关联数据已删除。', { exact: true }).waitFor();

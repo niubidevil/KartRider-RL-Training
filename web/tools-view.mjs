@@ -1,16 +1,41 @@
 import { get, post, request } from './shared.mjs';
 
 function showChecks(report) {
-  get('environment-status').textContent = report.machine + ' · ' + report.cpus + ' 逻辑核';
-  const rows = report.checks.map(check => {
+  get('environment-status').textContent = report.machine + ' · ' + report.cpus + ' 逻辑核 · ' + (report.readiness.ready ? '可开始训练' : '训练待修复') + ' · 检测于 ' + new Date(report.readiness.checkedAt).toLocaleTimeString('zh-CN');
+  const failures = [], others = [];
+  const repair = get('environment-repair');
+  get('setup-copy-status').textContent = '';
+  for (const check of report.checks) {
     const row = document.createElement('li');
+    row.dataset.ready = String(check.ready);
     const title = document.createElement('strong');
     title.textContent = (check.ready === null ? '可选' : check.ready ? '通过' : '待修复') + ' · ' + check.name;
     row.append(title, ' · ' + check.detail);
-    if (!check.ready && check.repair) row.append(' · ' + check.repair);
-    return row;
-  });
-  get('environment-checks').replaceChildren(...rows);
+    if (check.ready === false) {
+      row.tabIndex = -1;
+      if (!failures.length) row.append(repair);
+      if (check.repair?.startsWith('tools/')) {
+        const direct = document.createElement('details');
+        const summary = document.createElement('summary');
+        const command = document.createElement('code');
+        summary.textContent = '单独修复命令';
+        command.textContent = '.\\' + check.repair.replaceAll('/', '\\');
+        direct.append(summary, command);
+        row.append(direct);
+      } else if (check.repair) row.append(document.createTextNode(check.repair));
+      failures.push(row);
+    } else {
+      if (!check.ready && check.repair) row.append(' · ' + check.repair);
+      others.push(row);
+    }
+  }
+  repair.hidden = !failures.length;
+  if (!failures.length) get('environment-results').before(repair);
+  get('environment-failures').replaceChildren(...failures);
+  get('environment-failures').hidden = !failures.length;
+  get('environment-results').replaceChildren(...others);
+  get('environment-results').hidden = !others.length;
+  return failures[0];
 }
 
 export function initializeTools() {
@@ -67,17 +92,46 @@ export function initializeTools() {
   });
   liveWindow.addEventListener('change', detectLiveClient);
 
+  const diagnostics = get('detect-live').closest('details');
+  let focusFailure = false;
+  function stopDetection() { clearInterval(livePolling); livePolling = undefined; }
+  diagnostics.addEventListener('toggle', () => { if (!diagnostics.open) stopDetection(); });
+  addEventListener('ppkdc-page', ({ detail }) => {
+    if (detail !== 'settings') stopDetection();
+    focusFailure = detail === 'settings' && location.hash === '#environment-heading';
+    if (focusFailure && !get('doctor').disabled) get('doctor').click();
+  });
   get('doctor').addEventListener('click', async () => {
     get('doctor').disabled = true;
     get('environment-status').textContent = '正在运行本机环境自检。';
     try {
-      showChecks(await (await request('/api/environment')).json());
+      const first = showChecks(await (await request('/api/environment')).json());
+      if (focusFailure && document.activeElement.matches('body, #environment-heading, a[href="#environment-heading"]')) {
+        (first ?? get('environment-heading')).focus({ preventScroll: true });
+        first?.scrollIntoView({ block: 'nearest' });
+      }
+      dispatchEvent(new Event('ppkdc-environment'));
     } catch (error) {
       get('environment-status').textContent = error.message;
     } finally {
+      focusFailure = false;
       get('doctor').disabled = false;
     }
   });
+  get('copy-setup-command').onclick = async () => {
+    const command = get('setup-command');
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      get('setup-copy-status').textContent = '已复制准备命令。';
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(command);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      get('setup-copy-status').textContent = '已选中命令，按 Ctrl+C 复制。';
+    }
+  };
 
   get('export').addEventListener('click', async () => {
     get('export').disabled = true;
@@ -94,7 +148,12 @@ export function initializeTools() {
       get('export').disabled = false;
     }
   });
-  get('import-file').addEventListener('change', () => { get('restore').disabled = true; });
+  get('import-file').addEventListener('change', () => {
+    const file = get('import-file').files[0];
+    get('restore').disabled = true;
+    get('preview').disabled = !file;
+    get('migration-status').textContent = file ? file.name + ' · 等待预检' : '请选择迁移 ZIP 包。';
+  });
   for (const action of ['preview', 'restore']) {
     get(action).addEventListener('click', async () => {
       const file = get('import-file').files[0];
@@ -102,6 +161,7 @@ export function initializeTools() {
         get('migration-status').textContent = '先选择导出的 ZIP 包。';
         return;
       }
+      get('import-file').disabled = true;
       get('preview').disabled = true;
       get('restore').disabled = true;
       get('migration-status').textContent = action === 'preview' ? '正在核对迁移包完整性。' : '正在创建独立工作目录。';
@@ -116,7 +176,8 @@ export function initializeTools() {
       } catch (error) {
         get('migration-status').textContent = error.message;
       } finally {
-        get('preview').disabled = false;
+        get('import-file').disabled = false;
+        get('preview').disabled = !get('import-file').files.length;
       }
     });
   }

@@ -1,4 +1,4 @@
-import { get, clock, post, request } from './shared.mjs';
+import { get, raceClock as clock, post, request } from './shared.mjs';
 import { selectionTitle } from './race-selection.mjs';
 import { watchGame } from './model-history.mjs';
 
@@ -33,6 +33,7 @@ export function initializeArchive() {
   let sequence = 0;
   let visible = false;
   let pending;
+  let displayed;
 
   const current = () => models.find(model => model.id === select.value);
   const openHistory = (id, recordId) => dispatchEvent(new CustomEvent('ppkdc-model-history', { detail: { id, recordId } }));
@@ -40,6 +41,7 @@ export function initializeArchive() {
   function controls() {
     const item = current();
     history.disabled = !item;
+    get('archive-model-menu').hidden = !item;
     download.hidden = !item?.exportRun;
     download.href = item?.exportRun ? '/api/models/' + encodeURIComponent(item.exportRun) : '';
     remove.disabled = !item || item.active;
@@ -56,6 +58,7 @@ export function initializeArchive() {
   async function load() {
     const serial = ++sequence;
     if (!select.value) {
+      displayed = undefined;
       rows.replaceChildren();
       notice.textContent = '请选择模型查看游戏记录。';
       prev.hidden = next.hidden = true;
@@ -70,21 +73,38 @@ export function initializeArchive() {
       prev.disabled = page === 0;
       next.disabled = result.next === null;
       notice.textContent = result.total ? `共 ${result.total} 场正式完赛`
-        : '暂无已验证的完赛成绩。';
+        : select.value === standalone ? '暂无独立成绩，可在实机回放页导入单局 JSON。' : '首次正式完赛后，成绩将出现在这里。';
+      const key = JSON.stringify([select.value, page, result.rows]);
+      if (displayed === key) return;
+      displayed = key;
       rows.replaceChildren(...result.rows.map(record => {
         const row = node('li');
+        row.dataset.recordId = record.id;
         const text = node('div');
         const configuration = record.configuration;
-        text.append(node('strong', `第 ${record.rank} 名 · ${clock(record.durationMs)} · ${selectionTitle(configuration)}`),
+        text.append(Object.assign(node('strong', clock(record.durationMs)), { className: 'result-time' }),
+          node('strong', `第 ${record.rank} 名 · ${selectionTitle(configuration)}`),
           node('small', [configuration.laps && configuration.laps + ' 圈',
             configuration.raceMode === 'timed-practice' ? '独立计时' : '单人计时',
-            configuration.gameRevision?.slice(0, 8), record.raceProtocol?.id?.slice(-8),
+
             sourceLabel(record.stage, record.id), new Date(record.timestamp).toLocaleString('zh-CN')].filter(Boolean).join(' · ')));
         const actions = Object.assign(node('div'), { className: 'actions' });
         const exportGame = Object.assign(node('a', '导出'), { href: '/api/records/' + record.id, download: record.id + '.json' });
-        actions.append(button('观看', () => watchGame(record)), exportGame);
-        if (record.modelId) actions.append(button('对应训练', () => openHistory(record.modelId, record.id)));
-        actions.append(button('删除单局', () => ask('records', record.id, '删除这场 ' + clock(record.durationMs) + ' 的游戏记录？')));
+        const play = button('播放回放', () => watchGame(record, play));
+        play.className = 'primary';
+        play.dataset.action = 'play';
+        actions.append(play);
+        if (record.modelId) {
+          const source = button('来源训练', () => openHistory(record.modelId, record.id));
+          source.dataset.action = 'history';
+          actions.append(source);
+        }
+        const more = Object.assign(node('details'), { className: 'more-actions' });
+        const options = node('div');
+        options.append(exportGame, button('删除单局', () => ask('records', record.id, '删除这场 ' + clock(record.durationMs) + ' 的游戏记录？')),
+          node('small', [configuration.gameRevision, record.raceProtocol?.id].filter(Boolean).join(' · ')));
+        more.append(node('summary', '更多操作'), options);
+        actions.append(more);
         row.append(text, actions);
         return row;
       }));

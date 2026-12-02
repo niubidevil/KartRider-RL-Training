@@ -147,5 +147,6 @@ export function setupCustomTraining(groups, baseValue, check) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
   render();
-  return { profile: current, value: key => readFields()[key]?.value };
+  return { profile: current, value: key => readFields()[key]?.value,
+    overrides: () => Object.fromEntries(Object.entries(readFields()).map(([key, entry]) => [key, entry.value])) };
 }

@@ -1,6 +1,7 @@
+import { currentLiveMode, enterLive } from './live-workspace.mjs';
 import { selectionTitle } from './race-selection.mjs';
 import { sourceLabel } from './archive-view.mjs';
-import { clock, get, request } from './shared.mjs';
+import { raceClock, get, request } from './shared.mjs';
 import { originalPhysics } from '../web-sim/recording-format.mjs';
 
 export function initializeRaceRecords() {
@@ -18,20 +19,21 @@ export function initializeRaceRecords() {
 
   function showSelection() {
     const row = records.find(item => item.id === select.value);
-    action.disabled = !row || Boolean(row.error);
+    action.disabled = !row?.configuration || Boolean(row.error);
     download.hidden = action.disabled;
     if (!row) return;
+    if (!row.configuration) { status.textContent = row.error ?? '记录缺少赛道或车型信息，请从来源训练重测封存。'; return; }
     const physics = row.raceProtocol?.definition?.physics === originalPhysics ? '原车物理' : '旧夹具物理';
     const origin = row.importInfo?.source === 'kartsim-train-reference' ? 'KartSim-Train 参考 · '
       : row.importInfo?.source === 'unknown' ? '来源待核对 · ' : '';
     const practice = row.configuration?.practice ? ' · 练习起点第 ' + row.configuration.practice.section + ' 段' : '';
     status.textContent = row.error ?? selectionTitle(row.configuration) + ' · ' +
-      (row.configuration.laps ?? '未知') + ' 圈 · 物理 ' + clock(row.durationMs) + ' · ' + labels[row.outcome] + ' · ' + origin + physics + practice;
+      (row.configuration.laps ?? '未知') + ' 圈 · 物理 ' + raceClock(row.durationMs) + ' · ' + labels[row.outcome] + ' · ' + origin + physics + practice;
     download.href = '/api/records/' + row.id;
     download.download = 'ppkdc-' + row.id.replaceAll('~', '-') + '.json';
   }
 
-  async function load(keep = select.value) {
+  async function load(keep = select.value, autoplay = false) {
     const stamp = ++serial;
     loading = true;
     try {
@@ -45,8 +47,8 @@ export function initializeRaceRecords() {
         records = [{ ...data, id: keep, run: activeRun }, ...records];
       }
       select.replaceChildren(new Option(records.length ? '选择一局' : '暂无记录', ''), ...records.map(row =>
-        new Option(row.error ? '无法读取 · ' + row.id : (row.run ?? (row.stage === 'reference' ? '参考文件' : '分享记录')) +
-          ' · ' + selectionTitle(row.configuration) + ' · ' + sourceLabel(row.stage, row.id) + ' · ' + clock(row.durationMs), row.id)));
+        new Option(row.error || !row.configuration ? '无法读取 · ' + row.id : (row.run ?? (row.stage === 'reference' ? '参考文件' : '分享记录')) +
+          ' · ' + selectionTitle(row.configuration) + ' · ' + sourceLabel(row.stage, row.id) + ' · ' + raceClock(row.durationMs), row.id)));
       select.value = records.some(row => row.id === keep) ? keep : '';
       get('records-prev').disabled = offset === 0;
       get('records-next').disabled = result.next === null;
@@ -55,6 +57,7 @@ export function initializeRaceRecords() {
       get('record-count').textContent = activeRun ? activeRun + ' · ' + result.total + ' 局' : result.total + ' 局';
       if (!select.value) status.textContent = records.length ? '选择一局以查看记录。' : '这个任务没有可回放的按键记录。';
       showSelection();
+      if (autoplay && !action.disabled && select.value === keep) await play(stamp);
     } catch (error) {
       if (serial === stamp) status.textContent = error.message;
     } finally {
@@ -65,7 +68,7 @@ export function initializeRaceRecords() {
   get('refresh-records').addEventListener('click', () => { activeRun = ''; offset = 0; void load(); });
   get('records-prev').addEventListener('click', () => { offset = Math.max(0, offset - 100); void load(''); });
   get('records-next').addEventListener('click', () => { offset += 100; void load(''); });
-  select.addEventListener('change', showSelection);
+  select.addEventListener('change', () => { serial++; loading = false; showSelection(); });
   file.addEventListener('change', async () => {
     const item = file.files[0];
     if (!item) return;
@@ -85,22 +88,23 @@ export function initializeRaceRecords() {
       file.value = '';
     }
   });
-  async function play() {
+  async function play(stamp = ++serial) {
     const wanted = select.value;
     action.disabled = true;
     try {
       const data = await (await request('/api/records/' + wanted)).json();
-      if (select.value !== wanted) return;
+      if (stamp !== serial || select.value !== wanted || location.hash !== '#live' || currentLiveMode() !== 'record') return;
       dispatchEvent(new CustomEvent('ppkdc-live-record', { detail: data }));
     } catch (error) {
-      status.textContent = error.message;
+      if (stamp === serial) status.textContent = error.message;
     } finally {
-      action.disabled = !select.value;
+      if (stamp === serial) action.disabled = !select.value;
     }
   }
   action.addEventListener('click', () => void play());
   addEventListener('ppkdc-page', event => {
     if (event.detail === 'live' && !records.length && !loading) void load();
+    if (event.detail !== 'live') { serial++; loading = false; showSelection(); }
   });
   addEventListener('ppkdc-archive-changed', ({ detail }) => {
     if (detail.kind === 'models') {
@@ -110,10 +114,11 @@ export function initializeRaceRecords() {
     records = [];
     if (document.documentElement.dataset.page === 'live') void load();
   });
+  addEventListener('ppkdc-live-mode-change', () => { serial++; loading = false; showSelection(); });
   addEventListener('ppkdc-record-run', event => {
     activeRun = event.detail.run ?? event.detail;
     offset = 0;
-    location.hash = 'live';
-    void load(event.detail.id ?? '');
+    enterLive('record', event.detail.trigger);
+    void load(event.detail.id ?? '', Boolean(event.detail.id) && event.detail.autoplay !== false);
   });
 }

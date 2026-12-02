@@ -7,76 +7,113 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <main class="layout">
+  <main class="layout setup-page">
     <div class="content wide">
       <section class="panel">
         <h1>训练环境准备</h1>
-        <p class="muted">固定版本 p3553 资源约 4.7 GB，由本项目的 <a href="https://github.com/niubidevil/KartRider-RL-Training/releases/tag/p3553-51cf8d8b">GitHub 资源发布页</a>提供。可先准备默认赛道，其他资源按需下载。</p>
-        <ul id="checks"></ul>
+        <div class="setup-capabilities">
+          <div><strong>浏览与回放</strong><small id="can-play">检测中</small></div>
+          <div><strong>本机训练</strong><small id="can-train">检测中</small></div>
+        </div>
+        <p id="next-step">正在检查本机条件。</p>
         <div class="actions">
           <button data-action="web">准备网页与默认赛道</button>
-          <button data-action="assets">下载并校验完整赛道资源</button>
           <button data-action="python">准备 Python 训练依赖</button>
+          <button data-action="start">启动训练台</button>
           <button id="check">复检</button>
-          <button class="primary" data-action="start">启动训练台</button>
         </div>
-        <p id="state" role="status">正在检查。</p>
-        <a href="/api/download-list" download="downloads.json">下载资源清单</a>
         <a id="trainer" hidden>打开训练台</a>
-        <pre class="plain" id="log"></pre>
+        <p id="state" role="status">正在检查。</p>
+        <details><summary>检测明细与修复命令</summary><ul id="checks"></ul></details>
+        <details><summary>完整游戏资源（可选，约 4.7 GB）</summary>
+          <p>默认赛道可单独准备，其他图车也可在训练台按需下载。</p>
+          <button data-action="assets">下载并校验完整赛道资源</button>
+          <a href="/api/download-list" download="downloads.json">下载资源清单</a>
+          <a href="https://github.com/niubidevil/KartRider-RL-Training/releases/tag/p3553-51cf8d8b">查看资源发布页</a>
+        </details>
+        <details id="repair-output"><summary>准备日志</summary><pre class="plain" id="log"></pre></details>
       </section>
     </div>
   </main>
   <script type="module">
     const get = id => document.getElementById(id);
+    const buttons = [...document.querySelectorAll('[data-action]')];
+    let checking = false;
+    let busy = false;
+    let poll;
+    let report;
+    function controls() {
+      get('check').disabled = busy || checking;
+      for (const b of buttons) b.disabled = busy || checking || (b.dataset.action === 'start' && !report?.playback);
+    }
+    async function json(path, options) {
+      const response = await fetch(path, options);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || '本机准备服务未响应');
+      return data;
+    }
     async function check() {
-      const { checks } = await (await fetch('/api/doctor')).json();
-      if (!checks) throw new Error('环境检查失败。');
-      get('checks').replaceChildren(...checks.map(row => {
-        const entry = document.createElement('li');
-        entry.textContent = (row.ready === null ? '可选' : row.ready ? '通过' : '待修复') + ' · ' +
-          row.name + ' · ' + row.detail + (!row.ready && row.repair ? ' · ' + row.repair : '');
-        return entry;
-      }));
-      get('state').textContent = '检查完成。';
-    }
-    let repairing = false;
-    async function monitor() {
-      const info = await (await fetch('/api/repair')).json();
-      if (!info.repair) return;
-      get('log').textContent = info.repair.log;
-      if (info.repair.running) setTimeout(monitor, 1000);
-      else if (repairing) {
-        repairing = false;
-        await check();
-        get('state').textContent = info.repair.exitCode === 0 ? '准备完毕，已完成复检。' : '准备失败，请查看输出。';
-      }
-    }
-    const run = async action => {
+      checking = true;
+      controls();
       try {
-        get('state').textContent = '正在处理。';
-        const response = await fetch('/api/repair/' + action, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-        });
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.error);
-        if (payload.trainer) {
-          get('trainer').href = payload.trainer;
-          get('trainer').hidden = false;
-          get('state').textContent = '训练台已请求启动。';
-        } else {
-          repairing = true;
-          await monitor();
+        const data = await json('/api/doctor');
+        const port = data.checks.find(row => row.name === '训练台端口');
+        report = { ...data.readiness, playback: data.readiness.playback && port?.ready !== false };
+        get('can-play').textContent = report.playback ? '可以打开训练台，按需载入比赛资源' : '等待网页环境或端口就绪';
+        get('can-train').textContent = report.ready && port?.ready !== false ? '可开始训练' : '待修复 · ' + [...report.missing, ...(port?.ready === false ? [port.name] : [])].join('、');
+        const next = !data.readiness.playback ? 'web' : !report.ready ? 'python' : 'start';
+        const recommended = buttons.find(b => b.dataset.action === next);
+        get('next-step').textContent = port?.ready === false ? port.repair : '下一步 · ' + recommended.textContent;
+        buttons.forEach(b => b.classList.toggle('primary', b === recommended && port?.ready !== false));
+        get('checks').replaceChildren(...data.checks.map(row => {
+          const li = document.createElement('li');
+          li.dataset.ready = row.ready;
+          li.textContent = [row.ready === null ? '可选' : row.ready ? '通过' : '待修复', row.name, row.detail, !row.ready && row.repair].filter(Boolean).join(' · ');
+          return li;
+        }));
+        get('state').textContent = '已完成检测 · ' + new Date(report.checkedAt).toLocaleTimeString('zh-CN');
+        return true;
+      } catch (error) { get('state').textContent = '检测失败 · ' + error.message; return false; }
+      finally { checking = false; controls(); }
+    }
+    async function monitor() {
+      clearTimeout(poll);
+      try {
+        const { repair } = await json('/api/repair');
+        if (!repair) { busy = false; controls(); return; }
+        get('log').textContent = repair.log || '';
+        if (repair.running) {
+          busy = true;
+          controls();
+          get('repair-output').open = true;
+          get('state').textContent = '正在准备，请等待本机操作完成。';
+          poll = setTimeout(monitor, 1000);
+        } else if (busy) {
+          busy = false;
+          if (await check()) get('state').textContent = repair.exitCode === 0 ? '准备完毕，已完成复检。' : '准备失败，请查看准备日志。';
         }
-      } catch (error) {
-        get('state').textContent = error.message;
-      }
-    };
-    document.querySelectorAll('[data-action]').forEach(button => {
-      button.addEventListener('click', () => void run(button.dataset.action));
-    });
-    get('check').addEventListener('click', () => void check());
+      } catch (error) { busy = false; controls(); get('state').textContent = error.message; }
+    }
+    async function run(action) {
+      busy = true;
+      controls();
+      get('state').textContent = '正在' + buttons.find(b => b.dataset.action === action).textContent + '…';
+      try {
+        const result = await json('/api/repair/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        if (result.trainer) {
+          get('trainer').href = result.trainer;
+          get('trainer').hidden = false;
+          get('trainer').focus();
+          get('state').textContent = '启动请求已接收，可以打开训练台。';
+          busy = false;
+          controls();
+        } else { get('repair-output').open = true; await monitor(); }
+      } catch (error) { busy = false; controls(); get('state').textContent = error.message; }
+    }
+    buttons.forEach(b => b.onclick = () => void run(b.dataset.action));
+    get('check').onclick = async () => { if (await check()) await monitor(); };
     await check();
+    await monitor();
   </script>
 </body>
 </html>

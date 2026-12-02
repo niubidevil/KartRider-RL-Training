@@ -1,23 +1,15 @@
 import { get } from './shared.mjs';
-import { catalogVersion, currentSelection, kartFor, trackFor, trackLine } from './race-selection.mjs';
+import { matchesInstalledRace, currentSelection, kartFor, trackFor, trackLine, selectionTitle } from './race-selection.mjs';
 import { chooseModel, chooseResource, modelCard } from './selection-gallery.mjs';
 import { paintKart } from './resource-gallery.mjs';
-import { pinnedGameRevision } from '../web-sim/recording-format.mjs';
-
-function runnable(member) {
-  if (!member.liveGeneration || (member.gameRevision ?? pinnedGameRevision) !== catalogVersion()) return false;
-  const track = trackFor(member.track);
-  const kart = kartFor(member.kart);
-  return Boolean(track && !track.reason && kart && !kart.reason &&
-    (!member.trackHash || member.trackHash === track.contentHash) && (!member.kartHash || member.kartHash === kart.contentHash) &&
-    (!member.laps || member.laps === track.laps) && (!member.raceMode || member.raceMode === track.raceMode));
-}
+const runnable = member => Boolean(member.liveGeneration && matchesInstalledRace(member));
 
 export function initializeLiveSelection() {
   const modelPicker = get('live-model-picker');
   const trackPicker = get('live-track-picker');
   const kartPicker = get('live-kart-picker');
   const play = get('play-live-model');
+  const alternatives = get('live-compatible-races');
   let models;
   let modelId;
   let selection;
@@ -60,8 +52,34 @@ export function initializeLiveSelection() {
       }
     }
     play.disabled = !member;
-    get('live-model-status').textContent = model && !member ? '该模型在所选图车下暂无可运行的封存。' :
-      !model && !models.some(item => pickRun(item)) ? '暂无可实跑的模型。' : '';
+    const compatible = new Map();
+    if (model && !member) {
+      for (const run of model.selections.filter(runnable)) {
+        compatible.set(JSON.stringify([run.track, run.kart]), { track: run.track, kart: run.kart, title: selectionTitle(run) });
+      }
+    }
+    const choices = [...compatible.values()];
+    const signature = JSON.stringify(choices);
+    if (alternatives.dataset.choices !== signature) {
+      alternatives.dataset.choices = signature;
+      alternatives.hidden = !choices.length;
+      alternatives.replaceChildren(...choices.map(({ track, kart, title }) => {
+        const use = document.createElement('button');
+        use.type = 'button';
+        use.textContent = '使用 ' + title;
+        use.onclick = () => {
+          selection = { track, kart };
+          render();
+          play.focus();
+        };
+        return use;
+      }));
+    }
+    let message = '';
+    if (model && !member) message = choices.length ? '所选图车没有兼容的封存，可切换到以下组合。' : '该模型在当前游戏版本和已安装的图车中暂无可运行的封存。';
+    else if (!model && !models.some(item => pickRun(item))) message = '暂无可实跑的模型。';
+    const status = get('live-model-status');
+    if (status.textContent !== message) status.textContent = message;
   }
   function syncModel() {
     if (pendingRun && models) {

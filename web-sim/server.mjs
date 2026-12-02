@@ -49,7 +49,6 @@ process.env.PPKDC_GAME_ROOT = gameRoot;
 process.env.PPKDC_GAME_REVISION = gameRevision;
 const runs = process.env.PPKDC_RUNS_DIR ?? join(root, 'runs');
 const python = process.env.PPKDC_PYTHON ?? join(root, '.runtime', 'python', 'Scripts', 'python.exe');
-let computeStatus = { cuda: false, devices: [] };
 const port = Number(process.env.PPKDC_PORT ?? '8790');
 const archive = 'track_village_R01.rho';
 const runtimeDist = join(root, 'web-sim', 'node_modules', 'onnxruntime-web', 'dist');
@@ -87,8 +86,24 @@ const drivers = driverUpdates(runs, async directory => {
     throw new Error(error.stderr?.trim().split(/\r?\n/).at(-1) || error.message);
   }
 });
-const compute = execute(python, [join(root, 'training', 'runtime_probe.py')], { timeout: 25_000, windowsHide: true })
-  .then(({ stdout }) => { computeStatus = JSON.parse(stdout); return computeStatus; }).catch(() => computeStatus);
+let environment;
+let environmentCheck;
+let environmentRevision = 0;
+function checkEnvironment(refresh = false) {
+  if (environmentCheck) return environmentCheck;
+  if (environment && !refresh) return Promise.resolve(environment);
+  environmentCheck = (async () => {
+    let revision, report;
+    do {
+      revision = environmentRevision;
+      report = await inspectEnvironment(root, python, port);
+    } while (revision !== environmentRevision);
+    environment = report;
+    return report;
+  })().finally(() => { environmentCheck = undefined; });
+  return environmentCheck;
+}
+void checkEnvironment().catch(error => console.warn('环境检测失败', error.message));
 const evaluationCache = new Map();
 const personal = JSON.parse(await readFile(personalFile, 'utf8').catch(error => {
   if (error.code === 'ENOENT') return '{}';
@@ -579,13 +594,14 @@ const app = await createServer({
               champion: rankedChampion(saved, paired), champions: championsByProtocol(saved, paired),
               workers: fleet.configured ? fleet.workers() : [], remoteEnabled: fleet.configured,
               migrationHeld: held(), driverUpdates: drivers.status(models.flatMap(model => model.selections)),
-              host: { cpus: availableParallelism(), freeBytes: freemem(), memoryBytes: totalmem(), compute: computeStatus },
+              readiness: environment?.readiness ?? { ready: null, missing: [], checkedAt: null },
+              host: { cpus: availableParallelism(), freeBytes: freemem(), memoryBytes: totalmem(), compute: environment?.compute },
             });
           }
           if (request.method === 'GET' && path === '/api/environment') {
-            const environment = await inspectEnvironment(root, python, port);
-            environment.checks.push({ name: 'LLM 调参', ready: null, detail: '该功能尚未开发完毕。' });
-            return reply(response, 200, environment);
+            const report = await checkEnvironment(true);
+            return reply(response, 200, { ...report, checks: [...report.checks,
+              { name: 'LLM 调参', ready: null, detail: '该功能尚未开发完毕。' }] });
           }
           if (request.method === 'GET' && path === '/api/tuning') return reply(response, 200, tuner.status());
           if (request.method === 'GET' && path === '/api/live/client') {
@@ -668,6 +684,9 @@ const app = await createServer({
                 return reply(response, 200, changed);
               } finally {
                 managingAssets = false;
+                environmentRevision++;
+                environment = undefined;
+                void checkEnvironment(true).catch(error => console.warn('资源变更后环境检测失败', error.message));
               }
             }
             if (path === '/api/models') {
@@ -781,9 +800,13 @@ const app = await createServer({
             if (held() && (path === '/api/training' || derive || training?.[2] === 'resume')) {
               return reply(response, 409, { error: '恢复目录的调度已暂停，请在确认源机已停派后启用调度。' });
             }
+            if (derive || training?.[2] === 'resume' || (path === '/api/training' && !payload.workerId)) {
+              const { readiness } = await checkEnvironment();
+              if (!readiness.ready) return reply(response, 409, { error: '训练环境待修复 · ' + readiness.missing.join('、') + '。请在设置中复检。' });
+            }
             if (derive) {
               if (managingAssets) return reply(response, 409, { error: '正在准备训练资源。' });
-              if (payload.device === 'cuda' && !(await compute).cuda) throw new TypeError('本机 PyTorch 当前无可用 CUDA。');
+              if (payload.device === 'cuda' && !environment.compute.cuda) throw new TypeError('本机 PyTorch 当前无可用 CUDA。');
               return reply(response, 202, jobs.derive(derive[1], payload));
             }
             if (path === '/api/training' || training) {
@@ -791,7 +814,7 @@ const app = await createServer({
                 return reply(response, 409, { error: '请等待该模型的浏览器司机更新完成。' });
               }
               if (managingAssets) return reply(response, 409, { error: '正在准备训练资源。' });
-              if (!training && payload.device === 'cuda' && (payload.workerId || !(await compute).cuda)) {
+              if (!training && payload.device === 'cuda' && (payload.workerId || !environment.compute.cuda)) {
                 throw new TypeError('当前训练电脑的 PyTorch 无可用 CUDA。');
               }
               if (!training && payload.policyMode !== undefined && payload.policyMode !== 'full') {

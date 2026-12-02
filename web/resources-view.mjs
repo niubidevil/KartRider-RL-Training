@@ -1,5 +1,5 @@
 import { get, post, request } from './shared.mjs';
-import { reloadCatalog } from './race-selection.mjs';
+import { kartFor, reloadCatalog, trackFor } from './race-selection.mjs';
 
 import { bytesText, createResourceGallery, galleryElement as element } from './resource-gallery.mjs';
 
@@ -27,7 +27,7 @@ export function initializeResources() {
     }
     const canStartRequested = data.versions.some(version => version.revision === data.requested && version.installed && version.compatible);
     select.value = canStartRequested ? data.requested : data.active;
-    const apply = element('button', '设为下次启动版本');
+    const apply = element('button', '切换版本 · 重启生效');
     apply.type = 'button';
     const selector = element('div');
     selector.className = 'actions';
@@ -44,7 +44,9 @@ export function initializeResources() {
     const install = element('button', '安装并检查');
     install.type = 'submit';
     form.append(label, install);
-    body.replaceChildren(summary, selector, form);
+    const advanced = element('details');
+    advanced.append(element('summary', '安装指定提交的版本'), form);
+    body.replaceChildren(summary, selector, advanced);
     status.textContent = data.active === data.requested ? '' :
       canStartRequested ? '已选择 ' + data.requested + '，重启控制台后生效。' : '选择的版本尚未就绪。';
 
@@ -134,13 +136,26 @@ export function initializeResources() {
             void run(() => post('/api/resources/' + type + '/disable', { id: row.id }), '正在移除资源。');
           }
         });
-        actions.push(remove);
+        const more = element('details');
+        more.className = 'more-actions';
+        more.append(element('summary', '更多操作'), remove);
+        actions.push(more);
       }
       return actions;
     }
-    const gallery = createResourceGallery(type, rows, filters[type], assetActions);
+    const lookup = maps ? trackFor : kartFor;
+    const gallery = createResourceGallery(type, rows.map(row => {
+      const item = lookup(row.id);
+      const installed = row.ready ? '已安装' : row.installedBytes ? '部分已安装' : '未安装';
+      const available = item && !item.reason ? '可训练' : row.manageable === false ? '待适配' : row.reason ?? '待补资源或验证';
+      return { ...row, condition: [installed, available].join(' · ') };
+    }), filters[type], assetActions);
     disposeGallery = gallery.dispose;
-    body.replaceChildren(imports, gallery.browser);
+    const advanced = element('details');
+    advanced.className = 'resource-advanced';
+    advanced.append(element('summary', '高级导入'), imports);
+    gallery.tools.after(advanced);
+    body.replaceChildren(gallery.browser);
 
     disk.addEventListener('change', () => {
       const file = disk.files[0];
@@ -194,6 +209,9 @@ export function initializeResources() {
     }
   }
 
+  addEventListener('ppkdc-resource-find', ({ detail }) => {
+    Object.assign(filters[detail.type], { query: String(detail.id), category: '', mode: '' });
+  });
   addEventListener('ppkdc-page', event => {
     if (event.detail.startsWith('resources-')) void load(event.detail);
     else { disposeGallery?.(); revision += 1; }

@@ -8,7 +8,7 @@ if (Test-Path -LiteralPath (Join-Path $portable 'node.exe') -PathType Leaf) {
 }
 $node = Get-Command node.exe -ErrorAction SilentlyContinue
 if (!$node) {
-    $port = 8792
+    $port = if ($env:PPKDC_SETUP_PORT) { [int]$env:PPKDC_SETUP_PORT } else { 8792 }
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
     $listener.Start()
     Write-Output "缺少 Node.js，环境页 http://127.0.0.1:$port/"
@@ -19,17 +19,24 @@ if (!$node) {
                 $client.ReceiveTimeout = 1500
                 $stream = $client.GetStream()
                 $reader = [IO.StreamReader]::new($stream)
-                if (!$reader.ReadLine()) { continue }
+                $requestLine = $reader.ReadLine()
+                if (!$requestLine) { continue }
                 $header = $reader.ReadLine()
                 while ($header) { $header = $reader.ReadLine() }
-                $available = Get-Command node.exe -ErrorAction SilentlyContinue
-                $result = if ($available) { 'Node.js 已可用。关闭这个窗口，再运行启动脚本。' } else {
-                    '缺少 Node.js。安装 Node.js 24 或更新的 LTS 版本，重新打开 PowerShell 后启动。'
+                $isStyle = $requestLine -match '^GET /style\.css HTTP/'
+                $contentType = if ($isStyle) { 'text/css' } else { 'text/html' }
+                if ($isStyle) {
+                    $body = [IO.File]::ReadAllBytes((Join-Path $project 'web/style.css'))
+                } else {
+                    $page = [IO.File]::ReadAllText((Join-Path $project 'web/setup-node.html'))
+                    $page = $page.Replace('id="node-check" hidden', 'id="node-check"')
+                    if ((Get-Command node.exe -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $portable 'node.exe'))) {
+                        $page = $page.Replace('需要安装 Node.js</h1>', 'Node.js 已就绪</h1>')
+                        $page = $page.Replace('启动器没有找到可用的 Node.js。', '现在可以关闭环境页并重新运行启动器。')
+                    }
+                    $body = [Text.Encoding]::UTF8.GetBytes($page)
                 }
-                $body = [Text.Encoding]::UTF8.GetBytes(
-                    "<!doctype html><meta charset=utf-8><title>训练环境准备 · KartRider 强化训练</title><main><h1>训练环境准备</h1><p>$result</p><p><a href='https://nodejs.org/zh-cn/download'>Node.js 安装入口</a></p><p><a href='/'>复检</a></p></main>"
-                )
-                $headers = @('HTTP/1.1 200 OK', 'Content-Type: text/html; charset=utf-8',
+                $headers = @('HTTP/1.1 200 OK', "Content-Type: $contentType; charset=utf-8",
                     "Content-Length: $($body.Length)", 'Connection: close', '', '')
                 $head = [Text.Encoding]::ASCII.GetBytes($headers -join [Environment]::NewLine)
                 $stream.Write($head, 0, $head.Length)

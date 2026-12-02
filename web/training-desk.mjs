@@ -31,9 +31,10 @@ export function initializeTrainingDesk(select, pause, refresh) {
     analysisRequest?.abort();
     const version = ++analysisVersion;
     analyzedName = name;
+    dialog.dataset.run = name;
     const episodes = job.episodes ?? [];
     const recent = job.monitor?.recent ?? [];
-    get('analysis-task').textContent = [name, selectionTitle(job), stateLabel[job.status] ?? '已结束',
+    get('analysis-task').textContent = [job.modelLabel ?? name, selectionTitle(job), stateLabel[job.status] ?? '已结束',
       '种子 ' + (job.seed ?? '—')].join(' · ');
     get('analysis-performance').replaceChildren(performancePanel(job, all.get(job.derivedFrom?.run ?? job.resume)));
     get('analysis-recent').replaceChildren(...(recent.length ? recent.slice().reverse().map((row, index) => {
@@ -77,8 +78,7 @@ export function initializeTrainingDesk(select, pause, refresh) {
         try {
           await request('/api/records/' + encodeURIComponent(sample.id), { signal });
           if (!signal.aborted) {
-            dialog.close();
-            dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: name, id: sample.id } }));
+            dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: name, id: sample.id, trigger: replayButtons.find(item => item.textContent.startsWith(label)) } }));
           }
         } catch (error) {
           if (!signal.aborted) analysisStatus.textContent = error.message;
@@ -103,8 +103,7 @@ export function initializeTrainingDesk(select, pause, refresh) {
           }
           if (analysisVersion !== version || !dialog.open) return;
           if (id) {
-            dialog.close();
-            dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: name, id } }));
+            dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: name, id, trigger: button } }));
           } else analysisStatus.textContent = '该次测跑未保存回放。';
         } catch (error) {
           if (analysisVersion === version) analysisStatus.textContent = error.message;
@@ -124,8 +123,7 @@ export function initializeTrainingDesk(select, pause, refresh) {
           const result = await post('/api/records/retest', { run: name });
           if (!dialog.open || analyzedName !== name) return;
           if (result.id) {
-            dialog.close();
-            dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: name, id: result.id } }));
+            dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: name, id: result.id, trigger: retest } }));
           } else analysisStatus.textContent = '重测结束 · ' + (outcomes[result.outcome] ?? '未完赛') + ' · 未进入同赛制前十。';
         } catch (error) {
           if (analyzedName === name) analysisStatus.textContent = error.message;
@@ -172,9 +170,8 @@ export function initializeTrainingDesk(select, pause, refresh) {
     canResume: job => !job.remote && job.versionReady !== false && (job.hasPolicy || job.imported && job.recoverable) &&
       ['complete', 'paused', 'failed'].includes(job.status) && job.policyMode !== 'speed',
     live: job => {
-      location.hash = 'live';
       dispatchEvent(new CustomEvent('ppkdc-live-model', { detail: { name: job.name, track: job.track,
-        kart: job.kart, generation: job.liveGeneration } }));
+        kart: job.kart, label: job.modelLabel, generation: job.liveGeneration } }));
     },
     records: run => dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: run })),
   };
@@ -240,7 +237,7 @@ export function initializeTrainingDesk(select, pause, refresh) {
     for (const model of models) {
       for (const member of model.selections) {
         const job = all.get(member.name);
-        if (job) all.set(member.name, { ...member, ...job, liveGeneration: member.liveGeneration });
+        if (job) all.set(member.name, { ...member, ...job, modelLabel: model.label, liveGeneration: member.liveGeneration });
       }
     }
     updates = driverUpdates;
@@ -251,7 +248,7 @@ export function initializeTrainingDesk(select, pause, refresh) {
     setFilter(filters[0], models.map(model => [model.id, model.label]), '全部模型');
     setFilter(filters[1], history.filter(job => job.track).map(job => [job.track, selectionTitle(job).split(' / ')[0]]), '全部地图');
     setFilter(filters[2], history.filter(job => job.kart != null).map(job => [job.kart, selectionTitle(job).split(' / ').at(-1)]), '全部车型');
-    const historySignature = JSON.stringify(history.map(job => [job.name, selectionTitle(job), modelFor.get(job.name), job.status, started(job), job.seed,
+    const historySignature = JSON.stringify(history.map(job => [job.name, selectionTitle(job), modelFor.get(job.name), job.modelLabel, job.status, started(job), job.seed,
       bestTime(job), job.monitor?.last, job.monitor?.pace?.elapsedSeconds, job.monitor?.exports, job.hasPolicy, job.liveGeneration, job.recoverable, job.versionReady]));
     if (document.documentElement.dataset.page === 'training-history' && historyKey !== historySignature) {
       historyKey = historySignature;
@@ -269,25 +266,27 @@ export function initializeTrainingDesk(select, pause, refresh) {
       next.href = '#training-manual';
       empty.replaceChildren(node('strong', '没有进行中的任务'), document.createTextNode('　'), next);
     }
-    const signature = JSON.stringify(active.map(job => [job.name, selectionTitle(job), job.status, job.monitor, job.progress, job.steps,
+    const signature = JSON.stringify(active.map(job => [job.name, job.modelLabel, selectionTitle(job), job.status, job.monitor, job.progress, job.steps,
       job.targetRaces, job.completedRaces, job.trainingSeconds, job.segmentProgress, job.sessionSeconds, job.trainingElapsedSeconds,
       job.sealedSteps, job.versionReady, job.hasPolicy, job.settings, bestTime(all.get(job.derivedFrom?.run ?? job.resume))]));
     if (signature === cardKey) return;
     cardKey = signature;
     const open = new Set([...cards.querySelectorAll('details[open]')].map(detail =>
-      detail.closest('[data-job]').dataset.job + '/' + detail.className));
+      detail.closest('[data-job]').dataset.job + '/' + (detail.className || detail.dataset.metric)));
     const prior = document.activeElement;
     const focusedJob = cards.contains(prior) ? prior.closest('[data-job]')?.dataset.job : null;
     cards.replaceChildren(...active.map(job => currentCard(job, all, controls)));
     for (const detail of cards.querySelectorAll('details')) {
-      detail.open = open.has(detail.closest('[data-job]').dataset.job + '/' + detail.className);
+      detail.open = open.has(detail.closest('[data-job]').dataset.job + '/' + (detail.className || detail.dataset.metric));
     }
     if (focusedJob) {
-      const replacement = [...cards.querySelectorAll('button,summary,a')].find(item =>
-        item.closest('[data-job]').dataset.job === focusedJob && item.textContent === prior.textContent);
+      const owner = [...cards.children].find(item => item.dataset.job === focusedJob);
+      const replacement = prior.tagName === 'H3' ? owner?.querySelector('h3') :
+        [...(owner?.querySelectorAll('button,summary,a') ?? [])].find(item => item.textContent === prior.textContent &&
+          item.closest('[data-metric]')?.dataset.metric === prior.closest('[data-metric]')?.dataset.metric);
       replacement?.focus({ preventScroll: true });
     }
     countdowns();
   }
-  return { analyze, render };
+  return { analyze, render, jobFor: name => all.get(name) };
 }

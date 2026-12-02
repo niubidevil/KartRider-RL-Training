@@ -145,7 +145,9 @@ try {
     });
     assert.equal(response.status, 201, response.ok ? undefined : await response.text());
     const [recordId] = (await response.json()).ids;
-    await page.evaluate(id => dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: '', id } })), recordId);
+    assert.ok(recordId, '导入的正式完赛应进入独立目录');
+    await page.waitForFunction(() => document.documentElement.dataset.page === 'live');
+    await page.evaluate(id => dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: '', id, autoplay: false } })), recordId);
     await page.waitForFunction(id => document.querySelector('#race-record').value === id, recordId);
     if (verifyMissingAssets) {
       const asset = /\/p3553\/stage_common\.rho(?:\?.*)?$/;
@@ -214,8 +216,8 @@ try {
     const playbackWallTime = performance.now() - start;
     assert.deepEqual(result, { finished: true, laps: selection.laps, completedLaps: selection.laps, section: record.section,
       elapsedMs: record.durationMs, crashes: record.crashes, matches: true });
-    const lapTimes = [...(await page.locator('#live-laps').textContent()).matchAll(/第 \d+ 圈 ([\d.]+) 秒/g)]
-      .map(match => Math.round(Number(match[1]) * 1000));
+    const lapTimes = [...(await page.locator('#live-laps').textContent()).matchAll(/第 \d+ 圈 (\d+):(\d{2})\.(\d{3})/g)]
+      .map(([, minutes, seconds, ms]) => (Number(minutes) * 60 + Number(seconds)) * 1000 + Number(ms));
     assert.equal(lapTimes.length, selection.laps);
     assert.equal(lapTimes.reduce((total, time) => total + time, 0), record.durationMs - firstCrossing);
     const originalBestLap = await page.evaluate(() =>

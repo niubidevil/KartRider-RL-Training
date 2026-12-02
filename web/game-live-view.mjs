@@ -1,5 +1,7 @@
+import { enterLive, setPlaying } from './live-workspace.mjs';
+import { selectionTitle } from './race-selection.mjs';
 import { checkRaceConfiguration, keyRecording, recordFrameMs } from '../web-sim/recording-format.mjs';
-import { clock, get, post, request } from './shared.mjs';
+import { raceClock, get, post, request } from './shared.mjs';
 import { liveMap } from './live-map.mjs';
 
 const nativePage = './native-race.html';
@@ -16,6 +18,7 @@ export function initializeGameLive() {
   const volume = get('live-volume');
   const mute = get('live-mute');
   const size = get('live-size');
+  const language = get('live-language');
   const laps = get('live-laps');
   let running;
   let completed;
@@ -33,11 +36,15 @@ export function initializeGameLive() {
   }
   volume.addEventListener('input', applyVolume);
   mute.addEventListener('change', applyVolume);
+  language.addEventListener('change', () => frame.contentWindow?.ppkdcNativeRace?.setGameLocale(language.value));
   size.addEventListener('change', () => {
     theater.dataset.size = size.value;
     localStorage.setItem('ppkdc-live-size', size.value);
   });
 
+  function announce(message) {
+    if (feedback.textContent !== message) feedback.textContent = message;
+  }
   function prepareGame() {
     if (preparedUrl) return;
     const url = new URL(nativePage, location.href);
@@ -52,12 +59,16 @@ export function initializeGameLive() {
       running.driver?.close();
       running = undefined;
     }
+    setPlaying(false);
+    save.hidden = true;
+    completed = undefined;
     frame.hidden = true;
     theater.hidden = true;
     monitor.textContent = '';
     preparedUrl = undefined;
     frame.removeAttribute('src');
     pause.disabled = stop.disabled = true;
+    language.disabled = true;
   }
 
   async function waitForGame(signal) {
@@ -93,13 +104,21 @@ export function initializeGameLive() {
     pause.textContent = '暂停';
     monitor.textContent = '';
     delete frame.dataset.result;
+    const player = { source, controller: new AbortController(), paused: false };
+    setPlaying(true);
+    get('live-race-title').textContent = selectionTitle(configuration);
+    get('live-race-context').textContent = source.record ? '单局回放' : '模型实跑 · ' + (source.label || source.model);
+    get('live-score-block').hidden = !source.record;
+    get('live-race-score').textContent = source.record ? raceClock(source.record.durationMs) : '';
+    requestAnimationFrame(() => {
+      if (running === player && document.documentElement.dataset.page === 'live') get('live-race-title').focus({ preventScroll: true });
+    });
     frame.hidden = false;
     theater.hidden = false;
     const map = get('live-map');
     map.getContext('2d').clearRect(0, 0, map.width, map.height);
     laps.textContent = '正在等待完赛圈速。';
     feedback.textContent = '正在启动 KartSim 原版比赛。';
-    const player = { controller: new AbortController(), paused: false };
     let draw;
     let shownLaps = 0;
     const { signal } = player.controller;
@@ -122,11 +141,16 @@ export function initializeGameLive() {
       const [catalog, game] = await Promise.all([
         request('/api/catalog', { signal }).then(response => response.json()), waitForGame(signal),
       ]);
+      if (signal.aborted) return;
+      language.value = game.gameLocale();
+      language.disabled = false;
       const track = catalog.tracks.find(item => item.id === configuration.track && !item.reason);
       const kart = catalog.vehicles.find(item => item.id === configuration.kart && !item.reason);
       if (!track || !kart) throw new Error('请先安装记录所用的图车。');
       const identity = { track: track.id, kart: kart.id, laps: track.laps, raceMode: track.raceMode,
         gameRevision: catalog.gameRevision, trackHash: track.contentHash, kartHash: kart.contentHash };
+      get('live-race-context').textContent = [source.record ? '单局回放' : '模型实跑 · ' + (source.label || source.model),
+        track.laps + ' 圈', track.raceMode === 'timed-practice' ? '独立计时' : '单人计时'].join(' · ');
       if (source.record) checkRaceConfiguration(source.record, identity);
       player.driver = await game.play(track, kart, identity, source, {
         fail,
@@ -134,18 +158,19 @@ export function initializeGameLive() {
         update(state, lapTimes) {
           if (signal.aborted) return;
           pause.disabled = false;
-          feedback.textContent = source.record ? 'KartSim 正在播放本局。' : '模型正在 KartSim 中驾驶。';
+          if (!player.paused && !player.finished) announce(source.record ? 'KartSim 正在播放本局。' : '模型正在 KartSim 中驾驶。');
           const lap = Math.max(0, Math.min(state.lap - 1, track.laps));
-          monitor.textContent = '已跑 ' + lap + ' / ' + track.laps + ' 圈 · ' + clock(state.timeMs) +
+          monitor.textContent = '已跑 ' + lap + ' / ' + track.laps + ' 圈 · ' + raceClock(state.timeMs) +
             ' · ' + state.speedKmh.toFixed(0) + ' km/h · 碰撞 ' + state.crashes;
           draw?.(state);
           if (lapTimes.length !== shownLaps) {
             shownLaps = lapTimes.length;
-            laps.textContent = lapTimes.map((time, index) => '第 ' + (index + 1) + ' 圈 ' + clock(time)).join(' · ');
+            laps.textContent = lapTimes.map((time, index) => '第 ' + (index + 1) + ' 圈 ' + raceClock(time)).join(' · ');
           }
         },
         finish({ state, settings, outcome, edges, ticksPerAction, cruise, raceProtocol }) {
           if (signal.aborted) return;
+          player.finished = true;
           const recorded = source.record;
           const completedLaps = Math.max(0, state.lap - 1);
           const same = (!recorded || recorded.durationMs === state.timeMs) &&
@@ -157,16 +182,16 @@ export function initializeGameLive() {
             section: state.section, elapsedMs: state.timeMs, crashes: state.crashes, matches: same });
           pause.disabled = true;
           if (recorded) {
-            feedback.textContent = (state.finished ? '实际完赛 ' : '播放结束 · 未完赛 ') + clock(state.timeMs) +
+            feedback.textContent = (state.finished ? '实际完赛 ' : '播放结束 · 未完赛 ') + raceClock(state.timeMs) +
               (recorded.importInfo?.timing === 'scheduled-go-v1'
-                ? ' · 参考发车计时 ' + clock(recorded.durationMs - recordFrameMs)
-                : ' · 原记录 ' + clock(recorded.durationMs)) + (same ? '' : ' · 结果与记录有差异');
+                ? ' · 参考发车计时 ' + raceClock(recorded.durationMs - recordFrameMs)
+                : ' · 原记录 ' + raceClock(recorded.durationMs)) + (same ? '' : ' · 结果与记录有差异');
           } else {
             completed = { ...keyRecording({ ...identity, ...settings, controlMs: ticksPerAction * recordFrameMs, cruise },
               edges, outcome, state.timeMs), stage: 'practice', crashes: state.crashes, section: state.section, completedLaps,
               ...(raceProtocol ? { raceProtocol } : {}) };
             save.hidden = false;
-            feedback.textContent = '模型' + (state.finished ? '完赛 ' : '结束 · 未完赛 ') + clock(state.timeMs);
+            feedback.textContent = '模型' + (state.finished ? '完赛 ' : '结束 · 未完赛 ') + raceClock(state.timeMs);
           }
         },
       });
@@ -184,10 +209,12 @@ export function initializeGameLive() {
     running.paused = !running.paused;
     running.driver.pause(running.paused);
     pause.textContent = running.paused ? '继续' : '暂停';
+    announce(running.paused ? '已暂停。' : running.source.record ? 'KartSim 正在播放本局。' : '模型正在 KartSim 中驾驶。');
   });
   stop.addEventListener('click', () => {
     end();
     feedback.textContent = '已停止播放。';
+    get(get('model-mode').getAttribute('aria-pressed') === 'true' ? 'play-live-model' : 'play-3d').focus();
   });
   save.addEventListener('click', async () => {
     const record = completed;
@@ -200,7 +227,7 @@ export function initializeGameLive() {
         feedback.textContent = '本局未入库。游戏记录保留通过验证的同赛制前十。';
         return;
       }
-      dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: '', id: ids[0] } }));
+      dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: '', id: ids[0], autoplay: false } }));
       feedback.textContent = '本局已保存。';
       save.hidden = true;
       completed = undefined;
@@ -225,16 +252,23 @@ export function initializeGameLive() {
       }
     }
   });
+  function reset() {
+    missing = undefined;
+    prepare.hidden = true;
+    end();
+    announce('');
+  }
+  addEventListener('ppkdc-live-mode-change', reset);
   addEventListener('ppkdc-page', event => {
     if (event.detail !== 'live') {
-      missing = undefined;
-      prepare.hidden = true;
-      end();
+      reset();
     }
     else prepareGame();
   });
   addEventListener('ppkdc-live-record', event => void start(event.detail.configuration, { record: event.detail }));
-  addEventListener('ppkdc-live-model', event => void start(event.detail, {
-    model: event.detail.name, generation: event.detail.generation,
-  }));
+  addEventListener('ppkdc-live-model', event => {
+    enterLive('model', event.detail.trigger);
+    void start(event.detail, { model: event.detail.name, label: event.detail.label || get('live-model-title').textContent,
+      generation: event.detail.generation });
+  });
 }

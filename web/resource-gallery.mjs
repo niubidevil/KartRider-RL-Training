@@ -120,8 +120,11 @@ export function createResourceGallery(type, rows, state, renderActions, { status
   count.className = 'muted';
   count.setAttribute('role', 'status');
   const more = Object.assign(element('button', '显示更多'), { type: 'button' });
-  const none = element('p', '没有符合条件的' + noun + '。');
+  const none = element('div');
   none.className = 'muted';
+  const emptyText = element('p');
+  const searchAll = Object.assign(element('button', '在全部' + noun + '搜索'), { type: 'button' });
+  none.append(emptyText, searchAll);
   let shown = 24;
   const previews = new Set();
   const dispose = () => { for (const observer of previews) observer.disconnect(); previews.clear(); };
@@ -134,6 +137,10 @@ export function createResourceGallery(type, rows, state, renderActions, { status
     categories.append(button);
     buttons.set(group.id, button);
   }
+  searchAll.onclick = () => {
+    buttons.get('').click();
+    search.focus();
+  };
   detail.append(detailTitle, tools, count, list, none, more);
   browser.append(summary, detail);
 
@@ -164,7 +171,7 @@ export function createResourceGallery(type, rows, state, renderActions, { status
     const description = element('div');
     const metadata = models ? row.details : maps ? [row.id, row.themeTitle, mapModes[row.gameType], row.laps && row.laps + ' 圈'] :
       [row.id, row.generation, { 1: '道具', 2: '竞速' }[row.kartType]];
-    const condition = element('small', row.condition ?? (row.blocked ? '已移除' : row.ready ? '就绪' :
+    const condition = element('small', row.condition ?? (row.blocked ? '已移除' : row.ready ? '已安装' :
       row.needsCheck && !row.missing?.length ? '待验证启用' : row.reason ?? '缺少画面资源'));
     condition.className = row.ready ? 'resource-ready' : 'muted';
     const size = row.bytes > 0 ? bytesText(row.installedBytes) + ' / ' + bytesText(row.bytes) : '';
@@ -184,20 +191,29 @@ export function createResourceGallery(type, rows, state, renderActions, { status
   function render() {
     dispose();
     const group = groups.find(entry => entry.id === state.category);
-    const needle = state.query.trim().toLowerCase();
+    const normalize = value => String(value ?? '').normalize('NFKC').replace(/\s+/gu, '').toLowerCase();
+    const needle = normalize(state.query);
     const matched = group.rows.filter(row => (!state.mode || row.gameType === state.mode) &&
       (state.status !== 'ready' || row.ready) && (state.status !== 'unavailable' || !row.ready) &&
-      (state.status !== 'practiced' || scoreFor?.(row)) && `${row.title} ${row.id}`.toLowerCase().includes(needle));
+      (state.status !== 'practiced' || scoreFor?.(row)) && (normalize(row.title).includes(needle) || normalize(row.id).includes(needle)));
+    if (needle) {
+      const rank = row => normalize(row.id) === needle ? 0 : normalize(row.title) === needle ? 1 : 2;
+      matched.sort((a, b) => rank(a) - rank(b));
+    }
     for (const [value, button] of buttons) button.setAttribute('aria-pressed', String(value === group.id));
     detailTitle.textContent = group.title;
     const unit = { tracks: '张地图', vehicles: '款车型', models: '个模型' }[type];
     count.textContent = `${matched.length} ${unit} · ${matched.filter(row => row.ready).length} 项就绪`;
     list.replaceChildren(...matched.slice(0, shown).map(card));
     none.hidden = matched.length > 0;
+    if (!matched.length) {
+      emptyText.textContent = '在「' + group.title + '」中没有符合条件的' + noun + '。';
+      searchAll.hidden = !group.id || !needle;
+    }
     more.hidden = matched.length <= shown;
   }
   search.oninput = () => { state.query = search.value; shown = 24; render(); };
   more.onclick = () => { shown += 24; render(); };
   render();
-  return { browser, search, dispose };
+  return { browser, search, tools, dispose };
 }

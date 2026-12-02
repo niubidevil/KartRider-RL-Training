@@ -7,13 +7,33 @@
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-  <main class="layout">
+  <main class="layout setup-page">
     <section class="content panel wide">
       <h1>需要安装 Node.js</h1>
+      <p id="node-check" hidden><a href="./">重新检测本机运行时</a></p>
       <p>启动器没有找到可用的 Node.js。可在项目目录运行下列命令准备免安装运行时，再重新运行 start-dashboard.cmd。</p>
-      <pre><code>powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/prepare-portable-node.ps1</code></pre>
+      <pre><code id="command">powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/prepare-portable-node.ps1</code></pre>
+      <button class="primary" id="copy" type="button">复制准备命令</button>
+      <p id="copy-status" role="status"></p>
+      <p>准备完成后，在项目目录再次运行 <code>tools\start-dashboard.cmd</code>。</p>
       <a href="https://nodejs.org/zh-cn/download">打开 Node.js 官方安装入口</a>
     </section>
   </main>
+  <script>
+    document.getElementById('copy').onclick = async () => {
+      const command = document.getElementById('command');
+      const status = document.getElementById('copy-status');
+      try {
+        await navigator.clipboard.writeText(command.textContent);
+        status.textContent = '准备命令已复制。';
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(command);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        status.textContent = '已选中命令，按 Ctrl+C 复制。';
+      }
+    };
+  </script>
 </body>
 </html>

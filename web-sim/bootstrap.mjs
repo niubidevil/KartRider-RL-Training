@@ -29,7 +29,16 @@ function run(executable, args, env = process.env) {
     stream.on('data', message => { operation.log = (operation.log + message).slice(-6000); });
   }
   child.on('error', error => { operation.log = error.message; });
-  child.on('close', exitCode => { operation.running = false; operation.exitCode = exitCode; });
+  child.on('close', async exitCode => {
+    operation.exitCode = exitCode;
+    try {
+      if (exitCode === 0 && await trainerState() === 'running') {
+        const report = await fetch('http://127.0.0.1:' + trainerPort + '/api/environment', { signal: AbortSignal.timeout(65000) });
+        await report.arrayBuffer();
+      }
+    } catch { /* The dashboard also offers an explicit environment check. */ }
+    finally { operation.running = false; }
+  });
 }
 
 async function trainerState() {

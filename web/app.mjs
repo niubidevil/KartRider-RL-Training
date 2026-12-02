@@ -13,6 +13,9 @@ import { chooseResource } from './selection-gallery.mjs';
 import { paintKart } from './resource-gallery.mjs';
 import { get } from './shared.mjs';
 
+import { initializeLiveWorkspace } from './live-workspace.mjs';
+
+initializeLiveWorkspace();
 const refresh = initializeTraining();
 let selectedKart;
 function showSelectedKart() {

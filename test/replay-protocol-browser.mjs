@@ -83,7 +83,7 @@ try {
   await page.evaluate(id => dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: '', id } })), id);
   await page.waitForFunction(id => document.querySelector('#race-record').value === id, id);
   assert.match(await page.locator('#scene-status').textContent(), /KartSim-Train 参考 · 原车物理/);
-  await page.locator('#play-3d').click();
+  assert.ok(await page.locator('#live-model-config').isHidden());
   await page.waitForFunction(() => document.querySelector('#scene-playback-status').textContent === 'KartSim 正在播放本局。',
     null, { timeout: 100_000 });
   const pause = page.locator('#pause-3d');
@@ -96,7 +96,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#game-scene').dataset.result, null, { timeout: 180_000 });
   const result = JSON.parse(await page.locator('#game-scene').getAttribute('data-result'));
   assert.deepEqual(result, { finished: true, laps: 2, completedLaps: 2, section: 0, elapsedMs: 92320, crashes: 0, matches: true });
-  assert.match(await page.locator('#scene-playback-status').textContent(), /92\.320.*92\.304/);
+  assert.match(await page.locator('#scene-playback-status').textContent(), /1:32\.320.*1:32\.304/);
   console.log('原版 3D 暂停、继续和双计时通过', JSON.stringify(result));
 } finally {
   await browser?.close();

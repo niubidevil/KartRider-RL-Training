@@ -26,7 +26,13 @@ def prepare_training():
         raise ValueError("Use a 64-bit Python 3.12 interpreter for initial setup.")
     venv = ROOT / PLAN["python"]["venv"]
     interpreter = venv / "Scripts/python.exe"
-    if not interpreter.is_file():
+    try:
+        usable = subprocess.run([str(interpreter), "-c",
+                                 "import struct,sys; sys.exit(sys.version_info[:2] != (3,12) or struct.calcsize('P') != 8)"],
+                                capture_output=True).returncode == 0
+    except OSError:
+        usable = False
+    if not usable:
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
     wheels = PLAN["pip"]
     options = [str(interpreter), "-m", "pip", "--isolated", "install", "--disable-pip-version-check",

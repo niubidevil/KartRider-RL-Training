@@ -33,7 +33,7 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(origin + '/web/#training-manual');
+  await page.goto(origin + '/web/#training-manual', { waitUntil: 'domcontentloaded', timeout: 90000 });
   await page.locator('#training-model option[value="original-model"]').waitFor({ state: 'attached' });
   await page.locator('#model-picker').click();
   const selectors = page.locator('#selection-gallery');
@@ -44,16 +44,67 @@ try {
   assert.match(await page.locator('#training-model-title').textContent(), /original-model/);
   await page.goto(origin + '/web/#data');
   await page.locator('#archive-model').selectOption('original-model');
-  await page.locator('#archive-records li').first().getByRole('button', { name: '对应训练' }).click();
+  const sourceTraining = page.locator('#archive-records li').first().getByRole('button', { name: '来源训练' });
+  await sourceTraining.press('Enter');
   const history = page.getByRole('dialog', { name: '训练历史' });
-  await history.getByRole('button', { name: '观看第 1 名 · 28.208 秒' }).click();
+  const featured = history.getByRole('button', { name: '播放第 1 名 · 0:28.208' });
+  await featured.waitFor();
+  for (const [width, height] of [[320,640],[768,900],[1024,768],[1440,900]]) {
+    await page.setViewportSize({ width, height });
+    const fits = await history.evaluate(dialog => {
+      const head = dialog.querySelector('.model-history-summary');
+      const outer = dialog.getBoundingClientRect();
+      return dialog.scrollWidth <= dialog.clientWidth && [...head.children].every(item => {
+        const bounds = item.getBoundingClientRect();
+        return bounds.left >= outer.left && bounds.right <= outer.right && bounds.top >= outer.top && bounds.bottom <= outer.bottom;
+      });
+    });
+    assert.ok(fits, '图车、成绩和播放应完整出现在来源弹窗 · ' + width);
+  }
+  await featured.press('Enter');
   await page.waitForFunction(() => document.querySelector('#race-record').value.startsWith('local~original-model~'));
-  await page.locator('#play-3d').click();
+  const pause = page.locator('#pause-3d');
+  await page.locator('#pause-3d:enabled').waitFor({ timeout: 120000 });
+  await pause.click();
+  assert.equal(await pause.innerText(), '继续');
+  assert.match(await page.locator('#scene-playback-status').innerText(), /已暂停/);
+  const readout = await page.locator('#scene-run-readout').innerText();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(await page.locator('#scene-run-readout').innerText(), readout);
+  for (const [width,height] of [[1440,900],[320,640]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => scrollTo(0, 0));
+    for (const id of ['game-scene', 'pause-3d']) {
+      const bounds = await page.locator('#' + id).boundingBox();
+      assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= height, id + ' first screen ' + width);
+    }
+  }
+  assert.equal(await page.frameLocator('#game-scene').locator('.ks-language-picker:visible').count(), 0);
+  await page.locator('#viewer-settings summary').press('Enter');
+  await page.locator('#live-language').selectOption('en');
+  assert.equal(await pause.innerText(), '继续');
+  assert.equal(await page.locator('#scene-run-readout').innerText(), readout);
+  await page.locator('#viewer-settings summary').press('Enter');
+  await pause.click();
   await page.waitForFunction(() => document.querySelector('#game-scene').dataset.result, null, { timeout: 150_000 });
   assert.deepEqual(JSON.parse(await page.locator('#game-scene').getAttribute('data-result')),
     { finished: true, laps: 1, completedLaps: 1, section: expected.section, elapsedMs: expected.timeMs,
       crashes: expected.crashes, matches: true });
   console.log('Data → training history → actual archived game finished in the original 3D client.');
+  await page.locator('#replay-return').click();
+  await page.waitForFunction(() => document.querySelector('#model-history-dialog').open && document.activeElement.textContent.startsWith('播放第 1 名'));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.activeElement.dataset.action === 'history');
+  assert.ok(await sourceTraining.evaluate(button => button === document.activeElement));
+  const record = page.locator('#archive-records li').first();
+  await record.getByRole('button', { name: '播放回放' }).press('Enter');
+  await page.locator('#pause-3d:enabled').waitFor();
+  assert.equal(await page.frameLocator('#game-scene').locator('html').getAttribute('lang'), 'en');
+  await page.locator('#replay-return').click();
+  await page.waitForFunction(() => document.activeElement.dataset.action === 'play');
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole('link', { name: '实机回放', exact: true }).first().click();
+  await page.locator('#model-mode').click();
   const old = await page.evaluate(async () => {
     const { loadPolicy } = await import('/web-sim/browser-policy.mjs');
     const legacy = await loadPolicy('/api/runs/legacy-model');
@@ -72,9 +123,10 @@ try {
   await selectors.getByRole('searchbox', { name: '按名称或编号查找地图' }).fill('village_R01');
   await selectors.locator('[data-resource-id="village_R01"] button').click();
   assert.ok(await page.locator('#play-live-model').isDisabled());
-  await page.locator('#live-track-picker').click();
-  await selectors.getByRole('searchbox', { name: '按名称或编号查找地图' }).fill(config.track);
-  await selectors.locator(`[data-resource-id="${config.track}"] button`).click();
+  await page.getByRole('button', { name: '使用 露天竞技场 / 正义 HT+' }).press('Enter');
+  assert.equal(await page.locator('#play-live-model').isEnabled(), true);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'play-live-model');
+  assert.match(await page.locator('#live-track-detail').innerText(), new RegExp(config.track));
   await page.locator('#live-kart-picker').click();
   await selectors.getByRole('heading', { name: '车型汇总' }).waitFor();
   await page.keyboard.press('Escape');

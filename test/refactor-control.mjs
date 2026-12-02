@@ -71,7 +71,7 @@ async function browserPages() {
         'resources-client', 'resources-tracks', 'resources-vehicles', 'settings', 'live']) {
         await page.evaluate(hash => { location.hash = hash; }, route);
         await page.waitForFunction(expected => document.documentElement.dataset.page === expected, route);
-        if (route.startsWith('resources-')) await page.locator('#resources-content form').waitFor();
+        if (route.startsWith('resources-')) await page.locator('#resources-content form').waitFor({ state: 'attached' });
         if (route === 'training-manual' || route === 'training-fixed') {
           const bounds = await setupCards.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
           assert.equal(bounds.length, 4, route + ' setup cards');
@@ -120,7 +120,13 @@ async function browserPages() {
     const town = page.locator('[data-resource-id="village_R01"]');
     await town.locator('.resource-preview[data-loaded]').waitFor();
     await page.getByRole('combobox', { name: '按赛制筛选' }).selectOption('item');
-    await page.getByText('没有符合条件的地图。', { exact: true }).waitFor();
+    await page.getByText('在「城镇」中没有符合条件的地图。', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '在全部地图搜索' }).press('Enter');
+    await page.getByRole('heading', { name: '全部地图', exact: true }).waitFor();
+    assert.equal(await page.getByRole('searchbox', { name: '按名称或编号查找地图' }).inputValue(), 'village_R01');
+    assert.equal(await page.getByRole('combobox', { name: '按赛制筛选' }).inputValue(), 'item');
+    await page.getByRole('combobox', { name: '按赛制筛选' }).selectOption('');
+    assert.equal(await page.locator('#resources-content li[data-resource-id]').first().getAttribute('data-resource-id'), 'village_R01');
     assert.ok(await page.locator('.resource-browser').evaluate(board => {
       const [left, right] = board.children;
       return left.getBoundingClientRect().right < right.getBoundingClientRect().left;
@@ -168,6 +174,9 @@ async function browserPages() {
       await page.setViewportSize({ width, height: 900 });
       await checkCardLayout();
     }
+    assert.equal(await page.locator('#player-options').evaluate(item => item.open), false);
+    assert.equal(await page.locator('#reward-count').innerText(), '9 项');
+    await page.locator('#player-options summary').click();
     await checkFieldColumns('#player-options .standard-fields > .parameter-row:visible');
     assert.equal(await page.locator('#race-target').isVisible(), true);
     assert.equal(await page.locator('#budget-unit option[value=steps]').count(), 0);
@@ -208,6 +217,8 @@ async function browserPages() {
       const response = page.waitForResponse(origin + '/api/training');
       await form.getByRole('button', { name: text }).click();
       assert.equal((await response).status(), 202);
+      await page.waitForURL('**/#training-current');
+      await page.locator('#new-again').click();
     };
     const drivingSwitches = ['startBoost', 'nitroInventory', 'instant', 'extendedObservation', 'multiHeadActions'];
     await launch('派发后台训练');
@@ -334,10 +345,12 @@ async function browserPages() {
     assert.equal(await page.locator('#current-job-cards article[data-job]').count(), 1);
     assert.equal(await cards.locator('.task-art img').count(), 2);
     assert.match(await cards.locator('.task-score').first().innerText(), /1:20\.000/);
+    await cards.locator('.task-score').first().locator('summary').click();
     assert.match(await cards.locator('.task-score').first().innerText(), /35\.0%/);
     assert.match(await cards.locator('.task-score').last().innerText(), /未完赛/);
     assert.match(await cards.locator('.task-trend').innerText(), /1:22\.000/);
     assert.equal(await cards.locator('.task-trend svg circle').count(), 2);
+    await cards.locator('details.task-details > summary').click();
     assert.match(await cards.locator('.task-pace').innerText(), /10×/);
     for (const which of ['best', 'last']) assert.equal(await cards.locator('a[href$="which=' + which + '"]').count(), 1);
     assert.equal(await cards.getByRole('progressbar').evaluate(meter => meter.value), 40);
@@ -349,20 +362,19 @@ async function browserPages() {
     await page.getByRole('dialog', { name: '成绩分析' }).waitFor();
     await page.keyboard.press('Escape');
     assert.equal(await page.getByRole('dialog', { name: '成绩分析' }).isVisible(), false);
-    await cards.locator('details.task-details > summary').click();
     await cards.getByRole('button', { name: '查看任务档案' }).click();
     const inspector = page.locator('#task-inspector');
     await inspector.locator('#job-status').filter({ hasText: /已保存 1 段 · 当前段 4 \/ 10 局 · 累计 14 局/ }).waitFor();
     assert.equal(await inspector.locator('#progress').evaluate(meter => meter.value), 0.4);
     await page.keyboard.press('Escape');
-    await cards.getByRole('button', { name: '停止' }).click();
+    await cards.getByRole('button', { name: '封存后停止' }).click();
     await cards.waitFor({ state: 'detached' });
     assert.deepEqual(pauseRequest, {});
     await page.getByRole('link', { name: '历史任务', exact: true }).click();
     const taskTable = page.locator('#history-list table');
     await taskTable.locator('tr[data-job="ui-automatic"]').waitFor();
     assert.deepEqual(await taskTable.getByRole('columnheader').allTextContents(),
-      ['地图', '车', '最佳完赛', '最后完赛', '执行', '种子', '创建时间', '操作']);
+      ['模型', '地图 / 车型', '状态', '最佳完赛', '最近测跑', '创建时间', '操作']);
     assert.deepEqual(await taskTable.locator('tbody tr').evaluateAll(rows => rows.map(row => row.dataset.job)),
       ['ui-automatic', 'ui-history', 'zzz-earlier']);
     const pausedRow = taskTable.locator('tr[data-job="ui-automatic"]');

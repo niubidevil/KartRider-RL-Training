@@ -9,20 +9,22 @@
 </head>
 <body>
   <header class="bar">
-    <a href="#overview" class="title"><span class="brand-mark" aria-hidden="true">K</span><span>KartRider 强化训练</span></a>
-    <nav aria-label="控制台页面">
+    <a href="#overview" class="title"><span class="brand-mark" aria-hidden="true">K</span><span>KartRider <span class="brand-name">强化训练</span></span></a>
+    <button type="button" id="menu-toggle" aria-expanded="false" aria-controls="main-navigation">菜单</button>
+    <nav id="main-navigation" aria-label="控制台页面">
       <a href="#overview" data-nav="overview">总览</a>
       <a href="#training-manual" data-nav="training">训练</a>
-      <a href="#data" data-nav="data">数据</a>
+      <a href="#data" data-nav="data">模型与成绩</a>
       <a href="#resources-client" data-nav="resources">资源管理</a>
       <a href="#live" data-nav="live">实机回放</a>
       <a href="#settings" data-nav="settings">设置</a>
     </nav>
     <div class="service-strip" aria-label="运行状态">
-      <a class="service-card" href="#overview"><strong>本机训练</strong><small class="machine-status" id="worker-state">连接中</small></a>
+      <a class="service-card" id="machine-link" href="#training-current"><strong>本机训练</strong><small class="machine-status" id="worker-state">连接中</small></a>
       <a class="service-card" href="#live"><strong>实机回放</strong><small id="header-track-state">载入赛道</small></a>
     </div>
   </header>
+  <p id="connection-notice" class="connection-notice" role="status" aria-atomic="true" popover="manual" hidden></p>
   <main class="layout">
     <div class="content">
       <nav class="subnav desk-nav" data-page="training-manual training-fixed training-current training-history" aria-label="训练工作台" hidden>
@@ -36,7 +38,7 @@
 
       <section data-page="overview" class="panel" aria-labelledby="all-best-heading">
         <div class="desk-intro">
-          <div><p class="eyebrow">KARTSIM · 本机训练</p><h1>训练工作台</h1><p class="muted">选择模型、地图和车型，派发后台训练，再用原版比赛画面查看跑法。</p></div>
+          <div><h1>训练工作台</h1><p class="muted">选择模型、地图和车型，派发后台训练，再用原版比赛画面查看跑法。</p></div>
           <div class="desk-links"><a class="desk-link" href="#training-current">查看当前任务</a><a class="desk-link primary" href="#training-manual">新建训练任务 <span aria-hidden="true">↗</span></a></div>
         </div>
         <h2 id="all-best-heading">全部记录的最快完赛</h2>
@@ -44,9 +46,9 @@
         <ul id="all-best-records" class="result-list"></ul>
       </section>
       <section data-page="data" class="panel" aria-labelledby="archive-heading" hidden>
-        <h2 id="archive-heading">模型与游戏记录</h2>
+        <h1 id="archive-heading">模型与成绩</h1>
         <label>选择训练模型<select id="archive-model"><option value="">选择模型</option></select></label>
-        <div class="actions"><button id="archive-history" type="button" disabled>训练历史</button><a id="archive-export" download hidden>导出模型</a><button type="button" id="archive-delete-model" disabled>删除模型</button><small id="archive-delete-hint"></small></div>
+        <div class="actions"><button id="archive-history" type="button" disabled>训练历史</button><details class="more-actions" id="archive-model-menu"><summary>模型操作</summary><div><a id="archive-export" download hidden>导出模型</a><button type="button" id="archive-delete-model" class="danger" disabled>删除模型</button><small id="archive-delete-hint"></small></div></details></div>
         <p id="archive-action-status" role="status"></p>
         <h3>游戏记录</h3>
         <p class="muted">每套赛制保留最快十场正式完赛。</p>
@@ -67,9 +69,13 @@
         <p id="monitor-action-status" role="status"></p>
       </section>
 
-      <section data-page="live" class="panel" aria-labelledby="live-3d-heading" hidden>
-        <h2 id="live-3d-heading">实机回放</h2>
-        <h3>模型实跑</h3>
+      <section data-page="live" class="panel replay-panel" id="live-panel" aria-labelledby="live-3d-heading" hidden>
+        <div class="page-heading"><h1 id="live-3d-heading">实机回放</h1><button type="button" class="quiet-button" id="replay-return" hidden>返回来源</button></div>
+        <nav class="live-modes" aria-label="比赛画面来源">
+          <button type="button" id="record-mode" aria-pressed="true" aria-controls="live-record-config">单局回放</button>
+          <button type="button" id="model-mode" aria-pressed="false" aria-controls="live-model-config">模型实跑</button>
+        </nav>
+        <div id="live-model-config" class="live-picker" hidden>
         <div class="setup-context catalog" aria-label="实跑模型、地图与车型">
           <button class="selection-card" id="live-model-picker" type="button" aria-haspopup="dialog" aria-label="选择实跑模型" disabled>
             <span class="setup-art model-art" aria-hidden="true"><span class="art-placeholder">模型</span><img id="live-model-photo" alt="" hidden></span>
@@ -85,39 +91,45 @@
           </button>
         </div>
         <div class="actions"><button id="play-live-model" class="primary" type="button" disabled>运行模型</button><small id="live-model-status" role="status"></small></div>
-        <h3>单局回放</h3>
+        <div class="actions" id="live-compatible-races" aria-label="可运行的图车组合" role="group" hidden></div>
+        </div>
+        <div id="live-record-config" class="live-picker">
         <div class="actions">
           <label>单局记录<select id="race-record"><option value="">选择一局</option></select></label>
           <button type="button" id="refresh-records">全部记录</button>
           <label>导入单局 JSON<input type="file" id="record-import" accept=".json,application/json"></label>
         </div>
         <div class="actions">
-          <button type="button" id="play-3d" class="primary" disabled>实时观看</button>
+          <button type="button" id="play-3d" class="primary" disabled>播放回放</button>
           <a id="record-export" class="action-link" download hidden>导出这一局</a>
           <button type="button" id="records-prev" disabled>上一页</button>
           <button type="button" id="records-next" disabled>下一页</button>
           <small id="record-count" aria-live="polite"></small>
         </div>
         <p id="scene-status" role="status">选择一局以查看记录。</p>
-        <div class="actions">
-          <button type="button" id="pause-3d" disabled>暂停</button>
-          <button type="button" id="stop-3d" disabled>停止</button>
-          <button type="button" id="save-live-record" hidden>保存本局记录</button>
-          <button type="button" id="prepare-native-assets" hidden>下载所缺资源</button>
         </div>
-        <p id="scene-playback-status" role="status"></p>
-        <p id="scene-run-readout"></p>
-
-        <div class="live-controls">
-          <label>画面大小<select id="live-size"><option value="fit">适合窗口</option><option value="compact">较小</option><option value="wide">全宽</option></select></label>
-          <label>游戏音量<input type="range" id="live-volume" min="0" max="100" value="65"></label>
-          <label class="check"><input type="checkbox" id="live-mute">静音</label>
+        <div id="player-heading" class="player-heading" hidden>
+          <div><h2 id="live-race-title" tabindex="-1"></h2><div class="race-metadata"><span id="live-race-context"></span><span id="scene-run-readout"></span></div></div>
+          <div id="live-score-block" hidden><small>记录用时</small><strong id="live-race-score" class="result-time"></strong></div>
         </div>
         <div id="live-theater" class="live-theater" hidden>
           <iframe id="game-scene" title="KartSim 原版比赛画面" allow="autoplay; fullscreen" hidden></iframe>
           <aside><h3>实时路线</h3><canvas id="live-map" width="320" height="240" aria-label="同步的行驶路线"></canvas>
           <p id="live-laps">正在等待完赛圈速。</p></aside>
         </div>
+        <div class="playback-strip"><div class="playback-actions" id="playback-actions" hidden>
+          <button type="button" id="pause-3d" class="primary" disabled>暂停</button>
+          <button type="button" id="stop-3d" disabled>停止</button>
+          <button type="button" id="save-live-record" hidden>保存本局记录</button>
+          <details id="viewer-settings"><summary>画面与声音</summary><div class="live-controls">
+            <label>画面大小<select id="live-size"><option value="fit">适合窗口</option><option value="compact">较小</option><option value="wide">全宽</option></select></label>
+            <label>比赛语言<select id="live-language" aria-describedby="live-language-hint" disabled><option value="zh-CN">中文</option><option value="en">English</option><option value="ko">한국어</option></select><small id="live-language-hint">下次播放使用</small></label>
+            <label>游戏音量<input type="range" id="live-volume" min="0" max="100" value="65"></label>
+            <label class="check"><input type="checkbox" id="live-mute">静音</label>
+          </div></details>
+        </div>
+        <p id="scene-playback-status" role="status"></p></div>
+        <button type="button" id="prepare-native-assets" hidden>下载所缺资源并重试</button>
       </section>
       <section data-page="training-manual training-fixed" class="panel training-panel" aria-labelledby="training-heading" hidden>
           <div class="section-heading setup-heading">
@@ -128,7 +140,7 @@
           <div class="setup-context catalog training-context" role="group" aria-label="训练模型、地图、车型与训练环境">
             <button class="selection-card" id="model-picker" type="button" aria-haspopup="dialog" aria-label="选择训练模型" aria-describedby="training-model-title training-source-help" disabled>
                 <span class="setup-card-head"><span class="setup-label">模型</span><span class="picker-affordance" aria-hidden="true">更换</span></span>
-                <span class="setup-art model-art" aria-hidden="true"><span class="art-placeholder">模型</span><img id="training-model-photo" alt="" hidden></span>
+                <span class="setup-art model-art" aria-hidden="true"><img id="training-model-photo" alt="" hidden></span>
                 <span class="setup-caption"><strong id="training-model-title">新建模型</strong><small id="training-source-help">从零开始</small></span>
             </button>
             <button class="selection-card" id="course-picker" type="button" aria-haspopup="dialog" aria-label="选择训练地图" aria-describedby="catalog-course-title catalog-course-spec" disabled>
@@ -154,14 +166,14 @@
             </div>
           </div>
           <select id="training-model" hidden><option value="">新建模型</option></select>
-          <label id="training-model-name-field">模型名称<input id="training-model-name" maxlength="80" value="新模型" autocomplete="off"></label>
-          <nav class="subnav setup-modes" aria-label="训练方式"><a href="#training-manual">手动调参</a><a href="#training-fixed">固参自动</a></nav>
+          <label id="training-model-name-field">模型名称<input id="training-model-name" aria-describedby="launch-hint" maxlength="80" value="新模型" autocomplete="off"></label>
+          <nav class="subnav setup-modes" aria-label="执行方式"><span>执行方式</span><a href="#training-manual">手动调参</a><a href="#training-fixed">固参自动</a></nav>
           <form id="training">
             <div class="parameter-grid wide" id="training-parameters">
             <section class="parameter-category parameter-toolbar" id="training-basic" data-settings-group="基础参数" aria-labelledby="training-basic-heading">
               <h3 id="training-basic-heading">基础参数</h3>
               <div class="standard-fields">
-              <label>调参模式<select id="parameter-mode"><option value="simple">简易模式</option><option value="pro">专业模式</option><option value="custom">自定义模式</option></select><small>简易模式显示常用设置。专业模式可调整训练细节，自定义模式可以先定范围。</small></label>
+              <label>参数设置<select id="parameter-mode"><option value="simple">简易模式</option><option value="pro">专业模式</option><option value="custom">自定义模式</option></select><small>简易模式显示常用设置。专业模式可调整训练细节，自定义模式可以先定范围。</small></label>
               <label>训练量单位<select id="budget-unit"><option value="races">按局</option><option value="hours">按小时</option></select><small>按局精确停止。按小时按实际经过时间测量，在当前学习批次完成后停下。</small></label>
               <label id="race-budget" for="race-target">训练局数
                 <input name="races" id="race-target" type="number" min="1" max="100000" step="1" value="10" required>
@@ -191,9 +203,9 @@
               </div>
               <p id="custom-status" role="status"></p>
             </section>
-            <section class="parameter-category" id="player-options" data-settings-group="奖励">
-              <h3>训练奖励</h3><div class="standard-fields"></div>
-            </section>
+            <details class="parameter-category" id="player-options" data-settings-group="奖励">
+              <summary><h3>训练奖励</h3> <span id="reward-count"></span></summary><div class="standard-fields"></div>
+            </details>
             <section class="parameter-category" id="training-compute" data-settings-group="训练资源" hidden>
               <h3>训练资源与种子</h3>
               <div class="standard-fields">
@@ -221,38 +233,46 @@
             </section>
             </div>
             <div class="wide setup-dock">
-              <div><strong id="training-launch-summary">准备训练</strong><p id="form-message" role="status"></p><a id="training-created-link" href="#training-current" hidden>查看当前任务 ↗</a></div>
-              <button class="primary" type="submit" disabled>派发后台训练</button>
+              <div><button type="button" id="edit-training-budget" aria-controls="race-target"><strong id="training-launch-summary">准备训练</strong><span>调整训练量</span></button><p id="launch-hint"></p><a id="launch-repair" href="#environment-heading" hidden>查看环境检测</a><p id="form-message" role="status"></p><a id="training-created-link" href="#training-current" hidden>查看当前任务 ↗</a></div>
+              <button class="primary" type="submit" aria-describedby="training-launch-summary launch-hint" disabled>派发后台训练</button>
             </div>
           </form>
           <ul id="worker-list" aria-label="训练机状态"></ul>
       </section>
       <section data-page="training-current" class="panel current-jobs" aria-labelledby="current-jobs-heading" hidden>
         <div class="section-heading desk-heading"><div><h1 id="current-jobs-heading">当前任务</h1><p id="current-count" class="muted" role="status">正在读取任务。</p></div><div class="actions"><small id="task-driver-status" role="status"></small><button type="button" id="update-drivers" disabled>更新所有未更新司机</button></div></div>
+        <div id="current-receipt" hidden><p id="current-receipt-status" role="status"></p><button type="button" id="receipt-job" hidden>查看本次任务</button> <a href="#training-manual" id="new-again">再建一项</a></div>
         <div class="current-job-cards" id="current-job-cards"></div>
         <p class="desk-empty" id="current-jobs-empty" role="status">正在读取训练任务。</p>
         <p id="current-action-status" role="status"></p>
       </section>
       <section data-page="resources-client resources-tracks resources-vehicles" class="panel" id="resources-panel" hidden>
-        <h2 id="resources-heading">网页游戏端</h2>
+        <h1 id="resources-heading">网页游戏端</h1><button id="resource-return" type="button" class="quiet-button" hidden>返回选择</button>
         <div id="resources-content"></div><p id="resources-message" role="status"></p>
       </section>
       <div data-page="settings" class="primary-grid tools-grid" hidden>
         <section class="panel wide">
-          <h2>控制台设置</h2>
+          <h1>控制台设置</h1>
           <label class="theme-choice">外观<select id="theme-mode"><option value="auto">自动</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
         </section>
         <section class="panel" aria-labelledby="environment-heading">
-          <div class="section-heading"><h2 id="environment-heading">环境检测</h2><button id="doctor">重新检测</button></div>
+          <div class="section-heading"><h2 id="environment-heading" tabindex="-1">环境检测</h2><button id="doctor">重新检测</button></div>
           <p class="muted" id="environment-status" role="status">检查本机资源与训练依赖。</p>
-          <ul id="environment-checks"></ul>
+          <div id="environment-checks">
+            <ul id="environment-failures" aria-label="需要修复的项目" hidden></ul>
+            <div id="environment-repair" hidden>
+              <p>在项目目录运行 <code id="setup-command">.\tools\start-dashboard.cmd setup</code> 打开准备页。</p>
+              <button type="button" id="copy-setup-command">复制准备命令</button> <small id="setup-copy-status" role="status"></small>
+            </div>
+            <ul id="environment-results" aria-label="其他检测结果" hidden></ul>
+          </div>
         </section>
         <section class="panel" aria-labelledby="migration-heading">
           <h2 id="migration-heading">迁移与检查点</h2>
           <div class="actions">
             <button class="primary" id="export">导出迁移包</button>
             <label>导入预检<input id="import-file" type="file" accept=".zip,application/zip"></label>
-            <button id="preview">校验迁移包</button>
+            <button id="preview" disabled>校验迁移包</button>
             <button id="restore" disabled>恢复到独立目录</button>
           </div>
           <p class="muted" id="migration-status" role="status">导出项目、训练历史和检查点。目标机按包内清单下载运行时与游戏资源。</p>
@@ -265,10 +285,10 @@
         </section>
       </div>
       <section data-page="settings" class="panel retained" hidden aria-labelledby="live-heading">
-        <div class="section-heading"><h2 id="live-heading">实机客户端</h2><button type="button" id="detect-live">检测窗口</button></div>
+        <details><summary id="live-heading">实机客户端诊断</summary><button type="button" id="detect-live">检测窗口</button>
         <p id="live-status" role="status">实机开发与验收已暂停。本阶段使用网页跑测。</p>
         <label id="live-choice" hidden>选择游戏窗口<select id="live-window"></select></label>
-        <ul id="live-clients"></ul>
+        <ul id="live-clients"></ul></details>
       </section>
     </div>
   </main>
@@ -296,7 +316,7 @@
           <a id="export-checkpoint-model" download hidden>导出可续训模型</a>
           <div class="actions" id="task-files"></div>
           <div class="job-actions">
-            <button id="pause" disabled>暂停任务</button>
+            <button id="pause" disabled>封存后停止</button>
             <label id="resume-rate-card">学习率<input id="resume-rate" type="number" min="0.000001" max="0.01" step="0.000001" disabled></label>
             <label id="resume-hours-card" hidden>本次训练小时<input id="resume-hours" type="number" min="0.01" max="24" step="0.01" value="1" disabled></label>
             <label id="append-races-control" hidden>本次训练局数<input id="append-races" type="number" min="1" max="100000" step="1" value="10" disabled></label>

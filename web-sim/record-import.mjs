@@ -1,4 +1,4 @@
-import { checkRaceConfiguration, keyRecording, originalPhysics, pinnedGameRevision, validateRecording } from './recording-format.mjs';
+import { checkRaceConfiguration, keyRecording, legacyPhysics, pinnedGameRevision, validateRecording } from './recording-format.mjs';
 import { recordingProtocol, raceProtocol, protocolDifferences } from './protocol.mjs';
 import { requireSelection } from './race-catalog.mjs';
 import { hashValue } from './resource-state.mjs';
@@ -51,7 +51,7 @@ export async function verifyRaceImport(input) {
       (prepared.scenario && prepared.scenario !== 'standard-v1')) return prepared;
   const selection = requireSelection(prepared.configuration);
   checkRaceConfiguration(prepared, selection);
-  const physics = recordingProtocol(prepared).definition?.physics;
+  const physics = recordingProtocol(prepared).definition?.physics ?? legacyPhysics;
   const [{ createRace }, { loadNodeRoad }, { replayKeys }] = await Promise.all([
     import('./kartsim.mjs'), import('./load-node.mjs'), import('./recording.mjs'),
   ]);

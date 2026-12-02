@@ -1,20 +1,21 @@
 import { request } from './shared.mjs';
+import { gameLocale, installLanguagePicker, setGameLocale } from '../.runtime/KartSim-main/client/src/i18n/locale.ts';
 
 globalThis.ppkdcLocalRace = true;
 
 async function loadRace(track, kart, missing = new Set(), onHalt = () => {}) {
-  const [{ Sw, Qc }, { loadLegacyResourceBundle }, { installLanguagePicker }, { registerTrackMetadata },
+  const [{ Sw, Qc }, { loadLegacyResourceBundle }, { registerTrackMetadata },
     { customTrackPath, registerCustomMap }, { ppkdcTrackMapOps }, { timedPracticeRoads }, { findTrackChoice }] = await Promise.all([
     import('../.runtime/KartSim-main/client/src/generated/library.js'),
     import('../.runtime/KartSim-main/client/src/resources/legacy-adapter.ts'),
-    import('../.runtime/KartSim-main/client/src/i18n/locale.ts'),
     import('../.runtime/KartSim-main/client/src/resources/track-overrides.ts'),
     import('../.runtime/KartSim-main/client/src/mapeditor/custom-tracks.ts'),
     import('../.runtime/KartSim-main/client/src/generated/vehicle.js'),
     import('../web-sim/timed-practice.mjs'),
     import('../.runtime/KartSim-main/client/src/resources/track-duplicates.ts'),
   ]);
-  installLanguagePicker();
+  if (window.parent === window) installLanguagePicker();
+  else document.documentElement.lang = gameLocale();
   await import('../.runtime/KartSim-main/client/src/generated/world.js');
   await import('../.runtime/KartSim-main/client/src/generated/app.js');
   const app = window.__kartRenderQaApp;
@@ -179,4 +180,4 @@ async function play(track, kart, identity, source, callbacks) {
   }
 }
 
-window.ppkdcNativeRace = { loadRace, play };
+window.ppkdcNativeRace = { loadRace, play, gameLocale, setGameLocale };

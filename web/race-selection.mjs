@@ -1,3 +1,4 @@
+import { pinnedGameRevision } from '../web-sim/recording-format.mjs';
 import { get, raceClock, request } from './shared.mjs';
 
 let tracks = new Map();
@@ -14,6 +15,15 @@ export const selectionReady = () => ready;
 export const trackFor = id => tracks.get(id);
 export const kartFor = id => karts.get(Number(id));
 export const catalogVersion = () => gameRevision;
+export function matchesInstalledRace(member) {
+  const course = trackFor(member.track), vehicle = kartFor(member.kart);
+  return Boolean(course && !course.reason && vehicle && !vehicle.reason &&
+    (member.gameRevision ?? pinnedGameRevision) === gameRevision &&
+    (member.trackHash == null || member.trackHash === course.contentHash) &&
+    (member.kartHash == null || member.kartHash === vehicle.contentHash) &&
+    (member.laps == null || member.laps === course.laps) &&
+    (member.raceMode == null || member.raceMode === course.raceMode));
+}
 export const trackLine = row => row.id + ' · ' + row.laps + ' 圈' + (row.practice ? ' · 独立计时练习' : '');
 
 export function selectRace(configuration) {
