@@ -1,6 +1,6 @@
 let sequence = 0;
 
-export function addParameterHelp(card, text, control, name) {
+export function addParameterHelp(card, caption, text, control, name) {
   if (!text) return;
   const trigger = document.createElement('button');
   const tooltip = document.createElement('span');
@@ -23,7 +23,8 @@ export function addParameterHelp(card, text, control, name) {
       card.classList.add('dismiss-help');
     }
   });
-  card.append(trigger, tooltip);
+  caption.append(trigger);
+  card.append(tooltip);
 }
 
 export function parameterGroup(key, rule) {
@@ -39,16 +40,21 @@ export function parameterRow(label, text) {
   const control = label.querySelector('input, select');
   const name = label.firstChild?.textContent?.trim();
   if (hint) hint.remove();
-  if (!label.hasAttribute('data-worker')) {
-    row.hidden = label.hidden;
-    label.hidden = false;
-  }
+  row.hidden = label.hidden;
+  label.hidden = false;
   if (label.id) {
     row.id = label.id;
     label.removeAttribute('id');
   }
   label.replaceWith(row);
-  row.append(label);
-  addParameterHelp(row, text ?? hint?.textContent, control, name);
+  const caption = document.createElement('div');
+  caption.className = 'parameter-caption';
+  control.id ||= 'parameter-input-' + ++sequence;
+  label.htmlFor = control.id;
+  caption.append(label);
+  row.append(caption);
+  if (control.type === 'checkbox') caption.prepend(control);
+  else row.append(control);
+  addParameterHelp(row, caption, text ?? hint?.textContent, control, name);
   return row;
 }

@@ -3,7 +3,7 @@ import { gameLocale, installLanguagePicker, setGameLocale } from '../.runtime/Ka
 
 globalThis.ppkdcLocalRace = true;
 
-async function loadRace(track, kart, missing = new Set(), onHalt = () => {}) {
+async function loadRace(track, kart, missing = new Set(), onHalt = () => {}, onLoading = () => {}) {
   const [{ Sw, Qc }, { loadLegacyResourceBundle }, { registerTrackMetadata },
     { customTrackPath, registerCustomMap }, { ppkdcTrackMapOps }, { timedPracticeRoads }, { findTrackChoice }] = await Promise.all([
     import('../.runtime/KartSim-main/client/src/generated/library.js'),
@@ -25,6 +25,7 @@ async function loadRace(track, kart, missing = new Set(), onHalt = () => {}) {
     onHalt(error);
   };
   app.gameOptions.verticalSync = true;
+  onLoading('正在读取地图和车型资源…');
   const sources = await loadLegacyResourceBundle('p3553', undefined, undefined, { async fetcher(input, init) {
     const url = new URL(input, location.origin);
     if (url.origin !== location.origin) throw new Error('原版实机只读取本机控制端资源。');
@@ -92,6 +93,7 @@ async function loadRace(track, kart, missing = new Set(), onHalt = () => {}) {
   };
   Object.assign(app.timeAttackReadyOptions, { speed: 7, booster: 0, settingSpeed: 7, version: '国服', showGhost: false });
   app.shell.enterReady();
+  onLoading('正在初始化比赛画面…');
   const loaded = app.startRace({
     trackId: track.id, mapPath,
     vehiclePath: vehicle.path, vehicleItemId: vehicle.itemId, vehicleSystemKey: vehicle.systemKey,
@@ -135,6 +137,7 @@ let controller;
 window.addEventListener('pagehide', () => controller?.close());
 
 async function play(track, kart, identity, source, callbacks) {
+  callbacks.loading?.('正在读取赛道数据…');
   const [response, { createRace, decodeSelectedTrack }, { driveNativeRace }] = await Promise.all([
     request('/api/track/model?' + new URLSearchParams({ track: track.id, hash: identity.trackHash })),
     import('../web-sim/kartsim.mjs'), import('./native-driving.mjs'),
@@ -145,6 +148,7 @@ async function play(track, kart, identity, source, callbacks) {
   const missing = new Set();
   try {
     if (source.model) {
+      callbacks.loading?.('正在读取模型封存…');
       const { loadPolicy } = await import('../web-sim/browser-policy.mjs');
       policy = await loadPolicy('/api/runs/' + encodeURIComponent(source.model), track.id, kart.id, identity, source.generation);
     }
@@ -160,7 +164,8 @@ async function play(track, kart, identity, source, callbacks) {
       if (vehicleData.profileHash !== protocol.vehicleProfileHash) throw new Error('车型物理与记录所用配置不一致。');
     }
     race = await createRace(road, kart.id, { ...settings, physics: protocol?.physics, vehicleData });
-    const { app, setVolume } = await loadRace(track, kart, missing, callbacks.fail);
+    callbacks.loading?.('正在载入比赛引擎…');
+    const { app, setVolume } = await loadRace(track, kart, missing, callbacks.fail, callbacks.loading);
     callbacks.ready?.(road);
     controller = driveNativeRace(app, race, settings, { ...callbacks, record: source.record, policy, setVolume,
       finish: result => callbacks.finish({ ...result, settings: { engineGrade: race.engineGrade,

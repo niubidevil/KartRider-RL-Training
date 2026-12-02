@@ -128,8 +128,10 @@ async function browserPages() {
     await page.getByRole('combobox', { name: '按赛制筛选' }).selectOption('');
     assert.equal(await page.locator('#resources-content li[data-resource-id]').first().getAttribute('data-resource-id'), 'village_R01');
     assert.ok(await page.locator('.resource-browser').evaluate(board => {
-      const [left, right] = board.children;
-      return left.getBoundingClientRect().right < right.getBoundingClientRect().left;
+      const groups = board.querySelector('aside').getBoundingClientRect();
+      const filters = board.querySelector('.resource-search').getBoundingClientRect();
+      const results = board.querySelector('.resource-detail').getBoundingClientRect();
+      return groups.right < filters.left && groups.right < results.left && filters.bottom <= results.top;
     }));
     await page.goto(origin + '/web/#resources-vehicles');
     await page.getByRole('heading', { name: '车型汇总' }).waitFor();
@@ -166,6 +168,22 @@ async function browserPages() {
       const [left, right] = await boundsOf(page.locator(selector));
       assert.ok(left && right && onSameRow(left, right), 'fields share a row: ' + selector);
     };
+    const checkHelp = async (row, title) => {
+      const caption = row.locator('.parameter-caption');
+      const label = caption.locator('label, strong');
+      const help = caption.getByRole('button', { name: title + '说明' });
+      const [labelBox] = await boundsOf(label);
+      const [helpBox] = await boundsOf(help);
+      assert.ok(helpBox.left >= labelBox.right && helpBox.left - labelBox.right <= 8, title);
+      assert.ok(helpBox.width >= 24 && helpBox.height >= 24, title);
+      const tooltip = row.getByRole('tooltip');
+      await help.press('Tab');
+      await page.keyboard.press('Shift+Tab');
+      await tooltip.waitFor();
+      assert.equal(await help.getAttribute('aria-describedby'), await tooltip.getAttribute('id'));
+      await help.press('Escape');
+      assert.ok(!await tooltip.isVisible());
+    };
     assert.deepEqual(await groupTitles(), ['基础参数', '训练奖励']);
     for (const key of ['#parameter-mode', '#budget-unit', '#race-target', '[name=course]', '[name=environments]']) {
       assert.ok(await basic.locator(key).isVisible(), key);
@@ -174,6 +192,7 @@ async function browserPages() {
       await page.setViewportSize({ width, height: 900 });
       await checkCardLayout();
     }
+    await checkHelp(basic.locator('.parameter-row').filter({ has: page.locator('#parameter-mode') }), '参数设置');
     assert.equal(await page.locator('#player-options').evaluate(item => item.open), false);
     assert.equal(await page.locator('#reward-count').innerText(), '9 项');
     await page.locator('#player-options summary').click();
@@ -227,6 +246,7 @@ async function browserPages() {
     for (const key of drivingSwitches) assert.equal(simpleLaunch.settings[key], true, key);
     await page.locator('#player-options [name=crashPenalty]').fill('8');
     await page.locator('#parameter-mode').selectOption('pro');
+    await checkHelp(form.locator('.parameter-row').filter({ has: page.locator('[name=nSteps]') }), '每次采样步数');
     assert.ok((await groupTitles()).length >= 5);
     await checkCardLayout();
     await checkFieldColumns('#player-options .standard-fields > .parameter-row:visible');
@@ -242,6 +262,7 @@ async function browserPages() {
     assert.ok(await page.locator('[data-settings-group="奖励"] [data-key="crashPenalty"]').isVisible());
     await page.getByLabel('最大值').fill('10');
     await page.getByRole('button', { name: '确认参数范围' }).click();
+    await checkHelp(form.locator('[data-key=crashPenalty]'), '每次碰撞扣分');
     assert.equal(await page.getByLabel('数值', { exact: true }).inputValue(), '6');
     const importFile = (min, max, value, extra = {}) => page.locator('#custom-parameter-file').setInputFiles({
       name: 'settings.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({

@@ -6,7 +6,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { defaultSelection, requireSelection, sameSelection, selectionOf } from './race-catalog.mjs';
-import { applySettingOverrides, archivedSettings, contract, defaults, drivingSettings, validateCustomParameters, validateSettings } from './training-settings.mjs';
+import { applySettingOverrides, archivedSettings, contract, defaults, drivingSettings, validateCustomParameters, validateSeeds, validateSettings } from './training-settings.mjs';
 import { gameRevision } from './game-version.mjs';
 import { pinnedGameRevision, recordFrameMs } from './recording-format.mjs';
 import { committedBatchStep, committedRecord, hasPublishedPolicy, publishedFile, publishedState } from './publication.mjs';
@@ -424,9 +424,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
         throw new TypeError('按局预算和参考模仿须用一个环境。');
       }
       const seeds = values.seeds?.length ? values.seeds : [seed];
-      if (!Array.isArray(seeds) || !seeds.length || seeds.length > 8 || new Set(seeds).size !== seeds.length ||
-          !seeds.every(value => Number.isInteger(value) && value >= 0 && value < 2 ** 32)) throw new TypeError('请输入 1 至 8 个不同的随机种子。');
-      if (values.modelId && seeds.length > 1) throw new TypeError('续练同一模型时请选择一个种子。');
+      validateSeeds(seeds, values.modelId);
       if (!Number.isInteger(fixedInterval) || fixedInterval < 0 || fixedInterval > 1_000_000 ||
           fixedInterval % settings.nSteps || ((fixedInterval || checkpointRaces) && seeds.length > 1)) {
         throw new TypeError('固参训练只使用一个种子，保存间隔须为采样步数的整数倍。');

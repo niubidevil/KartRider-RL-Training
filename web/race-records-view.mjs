@@ -1,6 +1,6 @@
 import { currentLiveMode, enterLive } from './live-workspace.mjs';
 import { selectionTitle } from './race-selection.mjs';
-import { sourceLabel } from './archive-view.mjs';
+import { discardNotice, importRaceFile, sourceLabel } from './archive-view.mjs';
 import { raceClock, get, request } from './shared.mjs';
 import { originalPhysics } from '../web-sim/recording-format.mjs';
 
@@ -73,15 +73,11 @@ export function initializeRaceRecords() {
     const item = file.files[0];
     if (!item) return;
     try {
-      if (item.size > 30_000_000) throw new Error('记录文件超过 30 MB。');
-      const response = await request('/api/records', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: await item.text(),
-      });
-      const { ids, discarded } = await response.json();
+      const { ids, discarded } = await importRaceFile(item);
       offset = 0;
       activeRun = '';
       await load(ids[0] ?? '');
-      if (discarded) status.textContent = discarded + ' 局未入库。只有通过验证并进入同赛制前十的完赛才会保存。';
+      if (discarded) status.textContent = discardNotice(discarded);
     } catch (error) {
       status.textContent = error.message;
     } finally {

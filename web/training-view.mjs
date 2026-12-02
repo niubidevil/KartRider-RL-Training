@@ -5,6 +5,7 @@ import { applySettingOverrides, archivedSettings, contract, defaults, schema, va
 import { parameterHelp } from './parameter-help.mjs';
 import { parameterGroup, parameterRow } from './parameter-card.mjs';
 import { setupCustomTraining } from './custom-training.mjs';
+import { focusLaunchField, launchFieldIssue, seedList } from './training-validation.mjs';
 import { page } from './pages.mjs';
 import { activeTraining, initializeTrainingDesk } from './training-desk.mjs';
 import { paintKart } from './resource-gallery.mjs';
@@ -74,7 +75,7 @@ function configureForm() {
       label.className = 'check';
     } else if (!Array.isArray(rule.default)) {
       input.type = 'number';
-      Object.assign(input, { min: rule.min, max: rule.max, step: 'any', required: true });
+      Object.assign(input, { min: rule.min, max: rule.max, step: rule.step ? 'any' : 1, required: true });
     }
     parameterFields.set(key, input);
     const group = parameterGroup(key, rule);
@@ -347,7 +348,7 @@ function showTasks(jobs, workers, remoteEnabled, archiveSelection) {
   const busy = jobs.some(job => !job.remote && active.has(job.status));
   const online = workers.filter(worker => worker.online);
   const field = form.elements.workerId;
-  field.closest('label').hidden = !remoteEnabled;
+  field.closest('.parameter-row').hidden = !remoteEnabled;
   const signature = JSON.stringify(workers.map(({ id, display, online, busy }) => [id, display, online, busy]));
   if (signature !== workerKey) {
     workerKey = signature;
@@ -390,6 +391,8 @@ export function initializeTraining() {
   let hideRecovery;
   let receipt;
   let focusReceipt = false;
+  let invalidField;
+  get('launch-fix-field').onclick = () => { if (invalidField) focusLaunchField(invalidField); };
   function showConnection() {
     const disconnected = failures >= 2;
     const state = disconnected ? 'offline' : readiness?.ready === false ? 'missing'
@@ -418,12 +421,13 @@ export function initializeTraining() {
   const updateLaunchSummary = () => {
     const byRace = get('budget-unit').value === 'races';
     get('edit-training-budget').setAttribute('aria-controls', byRace ? 'race-target' : 'hour-target');
-    const count = byRace ? `${form.elements.races.value} 局` : `${form.elements.hours.value} 小时`;
+    const budget = byRace ? form.elements.races : form.elements.hours;
+    const count = budget.value + (byRace ? ' 局' : ' 小时');
     const fixed = byRace && page === 'training-fixed';
     const cars = parameterFields.get('environments').value;
     const override = get('parameter-mode').value === 'custom' ? custom.value('environments') : undefined;
     const fleet = byRace || Number(override ?? cars) === 1 ? '单车' : (override ?? cars) + ' 辆虚拟车';
-    get('training-launch-summary').textContent = [(fixed ? '每段 ' : '本次 ') + count, fleet,
+    get('training-launch-summary').textContent = [budget.validity.valid ? (fixed ? '每段 ' : '本次 ') + count : '训练量待修正', fleet,
       launchSource ? (launchSource.fastest ? '从最快封存开始' : '从最近封存开始') : source ? '待匹配驾驶协议' : '从零开始',
       fixed ? '封存后继续' : byRace ? '' : '到时完成当前学习批次后停止'].filter(Boolean).join(' · ');
   };
@@ -455,14 +459,23 @@ export function initializeTraining() {
     launchSource = fastestMember(members.filter(item => contract(item.settings, 'full') === contract(settings, 'full')));
     get('training-source-help').textContent = launchSource ? (launchSource.fastest ? '从最快正式成绩开始' : '从最近封存开始')
       : member ? '驾驶协议与封存不一致' : legacyImport ? '在历史任务恢复导入的检查点' : model ? '此图车首次训练' : '从零开始';
+    const issue = !model && !modelName.value.trim() ? { field: modelName, message: '填写模型名称' } : launchFieldIssue(form, readSettings, custom);
     const hint = failures >= 2 ? '等待本机服务重新连接' : readiness?.ready === false ? '缺少训练条件 · ' + readiness.missing.join('、')
       : !readiness?.ready ? '正在检测本机训练环境' : blocked ? '请先在设置中启用迁移后的调度'
       : workerBusy ? '本机正在训练，可在当前任务中查看进度' : !selectionReady() ? '请先选择可训练的地图和车型'
-      : !model && !modelName.value.trim() ? '填写模型名称' : member && !launchSource ? '请沿用封存的驾驶协议，或选择新建模型' : !member && legacyImport ? '请从历史任务恢复导入的检查点' : '';
+      : issue ? issue.message : member && !launchSource ? '请沿用封存的驾驶协议，或选择新建模型' : !member && legacyImport ? '请从历史任务恢复导入的检查点' : '';
     submit.disabled = submitting || Boolean(hint);
-    get('launch-hint').textContent = hint;
+    if (get('launch-hint').textContent !== hint) get('launch-hint').textContent = hint;
     get('launch-repair').hidden = readiness?.ready !== false;
-    modelName.setAttribute('aria-invalid', String(!model && !modelName.value.trim()));
+    if (invalidField && invalidField !== issue?.field) {
+      invalidField.removeAttribute('aria-invalid');
+      invalidField.removeAttribute('aria-errormessage');
+    }
+    invalidField = issue?.field;
+    invalidField?.setAttribute('aria-invalid', 'true');
+    if (issue && hint === issue.message) invalidField?.setAttribute('aria-errormessage', 'launch-hint');
+    else invalidField?.removeAttribute('aria-errormessage');
+    get('launch-fix-field').hidden = !invalidField || hint !== issue?.message;
     updateLaunchSummary();
   }
   modelSelect.addEventListener('change', updateModel);
@@ -492,6 +505,7 @@ export function initializeTraining() {
     const input = parameterFields.get(key) ?? form.elements[key];
     return input.type === 'checkbox' ? input.checked : input.valueAsNumber;
   }, ({ settings }) => validateSettings(applySettingOverrides(readSettings(), settings)));
+  get('custom-training').addEventListener('custom-fields-changed', () => queueMicrotask(updateModel));
   addEventListener('ppkdc-page', event => {
     const automatic = event.detail === 'training-fixed';
     if (!automatic && event.detail !== 'training-manual') {
@@ -688,8 +702,7 @@ export function initializeTraining() {
       const customParameters = mode === 'custom' ? custom.profile() : undefined;
       if (byRace || (customParameters?.parameters.demoEpochs?.value ?? settings.demoEpochs) > 0) settings.environments = 1;
       if (!customParameters) validateSettings(settings);
-      const seeds = get('parameter-mode').value === 'pro' && fields.seeds.value.trim()
-        ? fields.seeds.value.split(/[,，]/).map(v => Number(v.trim() || NaN)) : [];
+      const seeds = seedList(form);
       const { name, modelId } = await post('/api/training', {
         ...(byRace ? { targetRaces: fields.races.valueAsNumber } : { trainingHours: fields.hours.valueAsNumber }),
         fastestOnly: true,

@@ -232,8 +232,6 @@
 #player-options summary h3 { display: inline; }
 #reward-count { color: var(--muted); padding-left: .4rem; font-size: .87rem; }
 #player-options[open] summary { margin-bottom: .7rem; }
-.parameter-help { min-width: 24px; min-height: 24px; }
-.parameter-row { padding-right: 1.9rem; }
 .setup-modes { align-items: center; border: 0; margin: 0; }
 .setup-modes > span { color: var(--muted); font-size: .9rem; }
 .setup-dock { border-color: var(--border); border-top: 2px solid var(--accent); }

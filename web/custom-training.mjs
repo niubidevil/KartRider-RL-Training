@@ -32,7 +32,10 @@ export function setupCustomTraining(groups, baseValue, check) {
       const row = element('div');
       row.className = 'parameter-row custom-parameter';
       row.dataset.key = key;
-      row.append(element('strong', rule.label));
+      const caption = element('div');
+      caption.className = 'parameter-caption';
+      caption.append(element('strong', rule.label));
+      row.append(caption);
       if (typeof rule.default === 'boolean') {
         if (editingValues) {
           const label = element('label', '启用');
@@ -65,7 +68,7 @@ export function setupCustomTraining(groups, baseValue, check) {
             value: Math.max(min.valueAsNumber, Math.min(max.valueAsNumber, entry.value)) }]);
         }
       }
-      addParameterHelp(row, [parameterHelp[key], rule.hint,
+      addParameterHelp(row, caption, [parameterHelp[key], rule.hint,
         typeof rule.default !== 'boolean' ? `可填 ${entry.min} 至 ${entry.max}。` : '可开启或关闭。'].filter(Boolean).join(' '),
       row.querySelector('input'), rule.label);
       if (!editingValues) {

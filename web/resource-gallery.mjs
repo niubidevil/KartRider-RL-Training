@@ -77,8 +77,9 @@ export function createResourceGallery(type, rows, state, renderActions, { status
   const summary = element('aside');
   const summaryTitle = element('h3', noun + '汇总');
   summaryTitle.id = 'resource-summary-' + id;
-  const categories = element('nav');
+  const categories = element('div');
   categories.className = 'resource-categories';
+  categories.setAttribute('role', 'toolbar');
   categories.setAttribute('aria-labelledby', summaryTitle.id);
   summary.append(summaryTitle, categories);
 
@@ -137,12 +138,27 @@ export function createResourceGallery(type, rows, state, renderActions, { status
     categories.append(button);
     buttons.set(group.id, button);
   }
+  categories.onkeydown = event => {
+    const items = [...buttons.values()];
+    const index = items.indexOf(event.target);
+    if (index < 0) return;
+    const next = { ArrowRight: index + 1, ArrowDown: index + 1, ArrowLeft: index - 1, ArrowUp: index - 1,
+      Home: 0, End: items.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const target = items[(next + items.length) % items.length];
+    target.focus();
+    target.click();
+  };
   searchAll.onclick = () => {
     buttons.get('').click();
     search.focus();
   };
-  detail.append(detailTitle, tools, count, list, none, more);
-  browser.append(summary, detail);
+  const filters = element('div');
+  filters.className = 'resource-search';
+  filters.append(tools);
+  detail.append(detailTitle, count, list, none, more);
+  browser.append(filters, summary, detail);
 
   function card(row) {
     const item = element('li');
@@ -188,8 +204,8 @@ export function createResourceGallery(type, rows, state, renderActions, { status
     }
     return item;
   }
-  function render() {
-    dispose();
+  function render(appendFrom = 0) {
+    if (!appendFrom) dispose();
     const group = groups.find(entry => entry.id === state.category);
     const normalize = value => String(value ?? '').normalize('NFKC').replace(/\s+/gu, '').toLowerCase();
     const needle = normalize(state.query);
@@ -200,11 +216,16 @@ export function createResourceGallery(type, rows, state, renderActions, { status
       const rank = row => normalize(row.id) === needle ? 0 : normalize(row.title) === needle ? 1 : 2;
       matched.sort((a, b) => rank(a) - rank(b));
     }
-    for (const [value, button] of buttons) button.setAttribute('aria-pressed', String(value === group.id));
+    for (const [value, button] of buttons) {
+      button.tabIndex = value === group.id ? 0 : -1;
+      button.setAttribute('aria-pressed', String(value === group.id));
+    }
     detailTitle.textContent = group.title;
     const unit = { tracks: '张地图', vehicles: '款车型', models: '个模型' }[type];
     count.textContent = `${matched.length} ${unit} · ${matched.filter(row => row.ready).length} 项就绪`;
-    list.replaceChildren(...matched.slice(0, shown).map(card));
+    const cards = matched.slice(appendFrom, shown).map(card);
+    if (appendFrom) list.append(...cards);
+    else list.replaceChildren(...cards);
     none.hidden = matched.length > 0;
     if (!matched.length) {
       emptyText.textContent = '在「' + group.title + '」中没有符合条件的' + noun + '。';
@@ -213,7 +234,16 @@ export function createResourceGallery(type, rows, state, renderActions, { status
     more.hidden = matched.length <= shown;
   }
   search.oninput = () => { state.query = search.value; shown = 24; render(); };
-  more.onclick = () => { shown += 24; render(); };
+  more.onclick = () => {
+    const firstNew = list.children.length;
+    shown += 24;
+    render(firstNew);
+    const item = list.children[firstNew];
+    if (item) {
+      item.tabIndex = -1;
+      item.focus();
+    }
+  };
   render();
   return { browser, search, tools, dispose };
 }

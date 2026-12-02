@@ -52,7 +52,10 @@
         <p id="archive-action-status" role="status"></p>
         <h3>游戏记录</h3>
         <p class="muted">每套赛制保留最快十场正式完赛。</p>
-        <p id="archive-status" role="status"></p><ul id="archive-records" class="result-list"></ul>
+        <p id="archive-status" role="status"></p>
+        <button type="button" id="archive-record-import" hidden>导入单局 JSON</button>
+        <input type="file" id="archive-import-file" aria-label="单局 JSON 文件" accept=".json,application/json" hidden>
+        <ul id="archive-records" class="result-list"></ul>
         <div class="actions"><button type="button" id="archive-prev" disabled>上一页</button><button type="button" id="archive-next" disabled>下一页</button></div>
       </section>
 
@@ -113,7 +116,12 @@
           <div id="live-score-block" hidden><small>记录用时</small><strong id="live-race-score" class="result-time"></strong></div>
         </div>
         <div id="live-theater" class="live-theater" hidden>
-          <iframe id="game-scene" title="KartSim 原版比赛画面" allow="autoplay; fullscreen" hidden></iframe>
+          <div class="race-stage">
+            <iframe id="game-scene" title="KartSim 原版比赛画面" allow="autoplay; fullscreen" hidden></iframe>
+            <div id="scene-loading" class="race-loading" role="status" aria-atomic="true" hidden>
+              <img id="scene-loading-photo" alt="" hidden><div><strong id="scene-loading-title"></strong><p id="scene-loading-step"></p></div>
+            </div>
+          </div>
           <aside><h3>实时路线</h3><canvas id="live-map" width="320" height="240" aria-label="同步的行驶路线"></canvas>
           <p id="live-laps">正在等待完赛圈速。</p></aside>
         </div>
@@ -233,7 +241,7 @@
             </section>
             </div>
             <div class="wide setup-dock">
-              <div><button type="button" id="edit-training-budget" aria-controls="race-target"><strong id="training-launch-summary">准备训练</strong><span>调整训练量</span></button><p id="launch-hint"></p><a id="launch-repair" href="#environment-heading" hidden>查看环境检测</a><p id="form-message" role="status"></p><a id="training-created-link" href="#training-current" hidden>查看当前任务 ↗</a></div>
+              <div><button type="button" id="edit-training-budget" aria-controls="race-target"><strong id="training-launch-summary">准备训练</strong><span>调整训练量</span></button><p id="launch-hint" role="status"></p><button type="button" id="launch-fix-field" class="quiet-button" hidden>定位并修改</button><a id="launch-repair" href="#environment-heading" hidden>查看环境检测</a><p id="form-message" role="status"></p><a id="training-created-link" href="#training-current" hidden>查看当前任务 ↗</a></div>
               <button class="primary" type="submit" aria-describedby="training-launch-summary launch-hint" disabled>派发后台训练</button>
             </div>
           </form>

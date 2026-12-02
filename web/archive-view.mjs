@@ -12,11 +12,23 @@ const standalone = '@standalone';
 const node = (tag, text = '') => Object.assign(document.createElement(tag), { textContent: text });
 const button = (text, onclick) => Object.assign(node('button', text), { type: 'button', onclick });
 
+export async function importRaceFile(file) {
+  if (file.size > 30_000_000) throw new Error('记录文件超过 30 MB。');
+  const response = await request('/api/records', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: await file.text(),
+  });
+  return response.json();
+}
+
+export const discardNotice = count => count + ' 局未入库。只有通过验证并进入同赛制前十的完赛才会保存。';
+
 export function initializeArchive() {
   const select = get('archive-model');
   const rows = get('archive-records');
   const notice = get('archive-status');
   const actionStatus = get('archive-action-status');
+  const importButton = get('archive-record-import');
+  const file = get('archive-import-file');
   const remove = get('archive-delete-model');
   const history = get('archive-history');
   const dialog = get('archive-confirm');
@@ -58,6 +70,7 @@ export function initializeArchive() {
   async function load() {
     const serial = ++sequence;
     if (!select.value) {
+      importButton.hidden = true;
       displayed = undefined;
       rows.replaceChildren();
       notice.textContent = '请选择模型查看游戏记录。';
@@ -73,7 +86,8 @@ export function initializeArchive() {
       prev.disabled = page === 0;
       next.disabled = result.next === null;
       notice.textContent = result.total ? `共 ${result.total} 场正式完赛`
-        : select.value === standalone ? '暂无独立成绩，可在实机回放页导入单局 JSON。' : '首次正式完赛后，成绩将出现在这里。';
+        : select.value === standalone ? '暂无独立成绩。可以导入已完赛的单局记录。' : '首次正式完赛后，成绩将出现在这里。';
+      importButton.hidden = select.value !== standalone || result.total > 0;
       const key = JSON.stringify([select.value, page, result.rows]);
       if (displayed === key) return;
       displayed = key;
@@ -113,7 +127,31 @@ export function initializeArchive() {
     }
   }
 
-  select.onchange = () => { page = 0; actionStatus.textContent = ''; controls(); void load(); };
+  select.onchange = () => { page = 0; importButton.hidden = true; actionStatus.textContent = ''; controls(); void load(); };
+  importButton.onclick = () => { if (!file.disabled) file.click(); };
+  file.addEventListener('change', async () => {
+    const item = file.files[0];
+    if (!item || file.disabled) return;
+    file.disabled = true;
+    importButton.setAttribute('aria-disabled', 'true');
+    actionStatus.textContent = '正在导入单局记录…';
+    try {
+      const { ids, discarded } = await importRaceFile(item);
+      if (ids.length) dispatchEvent(new CustomEvent('ppkdc-archive-changed', { detail: { kind: 'import' } }));
+      if (select.value !== standalone) return;
+      actionStatus.textContent = [ids.length && '已导入 ' + ids.length + ' 局。', discarded && discardNotice(discarded)].filter(Boolean).join(' ');
+      await load();
+      if (!visible || select.value !== standalone || (document.activeElement !== document.body && document.activeElement !== importButton)) return;
+      const play = ids.length && rows.querySelector('[data-record-id="' + CSS.escape(ids[0]) + '"] [data-action="play"]');
+      (play || (importButton.hidden ? select : importButton)).focus();
+    } catch (error) {
+      if (select.value === standalone) actionStatus.textContent = error.message;
+    } finally {
+      file.value = '';
+      file.disabled = false;
+      importButton.removeAttribute('aria-disabled');
+    }
+  });
   history.onclick = () => openHistory(select.value);
   remove.onclick = () => {
     const item = current();

@@ -8,6 +8,11 @@ const nativePage = './native-race.html';
 
 export function initializeGameLive() {
   const frame = get('game-scene');
+  const loading = get('scene-loading');
+  const loadingStep = get('scene-loading-step');
+  const photo = get('scene-loading-photo');
+  photo.onload = () => { photo.hidden = false; };
+  photo.onerror = () => { photo.hidden = true; };
   const feedback = get('scene-playback-status');
   const monitor = get('scene-run-readout');
   const pause = get('pause-3d');
@@ -50,7 +55,7 @@ export function initializeGameLive() {
     const url = new URL(nativePage, location.href);
     url.searchParams.set('view', String(++sequence));
     preparedUrl = url.href;
-    frame.src = preparedUrl;
+    frame.contentWindow.location.replace(preparedUrl);
   }
 
   function end() {
@@ -63,10 +68,12 @@ export function initializeGameLive() {
     save.hidden = true;
     completed = undefined;
     frame.hidden = true;
+    frame.inert = false;
+    loading.hidden = true;
     theater.hidden = true;
     monitor.textContent = '';
+    if (preparedUrl) frame.contentWindow.location.replace('about:blank');
     preparedUrl = undefined;
-    frame.removeAttribute('src');
     pause.disabled = stop.disabled = true;
     language.disabled = true;
   }
@@ -114,11 +121,17 @@ export function initializeGameLive() {
       if (running === player && document.documentElement.dataset.page === 'live') get('live-race-title').focus({ preventScroll: true });
     });
     frame.hidden = false;
+    frame.inert = true;
     theater.hidden = false;
+    get('scene-loading-title').textContent = selectionTitle(configuration);
+    loadingStep.textContent = '正在打开比赛画面…';
+    photo.hidden = true;
+    photo.src = '/api/track/photo?' + new URLSearchParams({ track: configuration.track });
+    loading.hidden = false;
     const map = get('live-map');
     map.getContext('2d').clearRect(0, 0, map.width, map.height);
     laps.textContent = '正在等待完赛圈速。';
-    feedback.textContent = '正在启动 KartSim 原版比赛。';
+    feedback.textContent = '';
     let draw;
     let shownLaps = 0;
     const { signal } = player.controller;
@@ -154,7 +167,14 @@ export function initializeGameLive() {
       if (source.record) checkRaceConfiguration(source.record, identity);
       player.driver = await game.play(track, kart, identity, source, {
         fail,
-        ready(road) { if (!signal.aborted) draw = liveMap(map, road); },
+        loading(message) { if (!signal.aborted) loadingStep.textContent = message; },
+        ready(road) {
+          if (signal.aborted) return;
+          draw = liveMap(map, road);
+          loading.hidden = true;
+          frame.inert = false;
+          announce('比赛画面已就绪，等待发车。');
+        },
         update(state, lapTimes) {
           if (signal.aborted) return;
           pause.disabled = false;

@@ -47,7 +47,7 @@ export function enterLive(value, trigger = document.activeElement) {
     const dialogs = [...document.querySelectorAll('dialog[open]')];
     const details = [...document.querySelectorAll('details[open][data-history-id]')].map(item => item.dataset.historyId);
     source = {
-      page: currentPage(), hash: location.hash || '#overview', y: scrollY, trigger: rememberControl(trigger), details,
+      page: currentPage(), y: scrollY, trigger: rememberControl(trigger), details,
       dialogs: dialogs.map(dialog => ({ id: dialog.id, run: dialog.dataset.run, model: dialog.dataset.modelId, recordId: dialog.dataset.sourceRecord, y: dialog.scrollTop })),
       scrolls: [...document.querySelectorAll('dialog[open] .table-wrap, #archive-records')].map(item => [item.id, item.scrollTop, item.scrollLeft]),
     };
@@ -55,9 +55,12 @@ export function enterLive(value, trigger = document.activeElement) {
       get(layer.id).close();
       layer.opener = rememberControl(document.activeElement);
     }
-    const label = ({ data: '模型成绩', overview: '总览', 'training-history': '历史任务', 'training-current': '当前任务' })[source.page] ?? '来源';
+    const heading = dialogs.at(-1)?.getAttribute('aria-labelledby');
+    const label = (heading && get(heading)?.textContent.trim()) ||
+      ({ data: '模型成绩', overview: '总览', 'training-history': '历史任务', 'training-current': '当前任务' })[source.page] || '来源';
     get('replay-return').textContent = '返回' + label;
     get('replay-return').hidden = false;
+    get('replay-return').disabled = false;
     location.hash = 'live';
   }
   selectLiveMode(value);
@@ -98,7 +101,11 @@ function restore(saved) {
 export function initializeLiveWorkspace() {
   get('record-mode').onclick = () => selectLiveMode('record');
   get('model-mode').onclick = () => selectLiveMode('model');
-  get('replay-return').onclick = () => { if (source) location.hash = source.hash; };
+  get('replay-return').onclick = () => {
+    if (!source) return;
+    get('replay-return').disabled = true;
+    history.back();
+  };
   addEventListener('ppkdc-page', ({ detail }) => {
     restoration?.abort();
     if (detail === 'live' || !source) return;

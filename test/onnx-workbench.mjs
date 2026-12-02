@@ -42,7 +42,9 @@ try {
   await trainingModel.getByRole('button', { name: '选择 original-model' }).click();
   await page.locator('#training-model-photo').waitFor();
   assert.match(await page.locator('#training-model-title').textContent(), /original-model/);
-  await page.goto(origin + '/web/#data');
+  await page.locator('[data-nav=overview]').click();
+  await page.locator('[data-nav=data]').click();
+  await page.waitForURL('**/#data');
   await page.locator('#archive-model').selectOption('original-model');
   const sourceTraining = page.locator('#archive-records li').first().getByRole('button', { name: '来源训练' });
   await sourceTraining.press('Enter');
@@ -61,10 +63,31 @@ try {
     });
     assert.ok(fits, '图车、成绩和播放应完整出现在来源弹窗 · ' + width);
   }
+  const loading = page.locator('#scene-loading');
+  await page.evaluate(() => {
+    window.loadingSteps = [];
+    const step = document.getElementById('scene-loading-step');
+    new MutationObserver(() => window.loadingSteps.push(step.textContent)).observe(step, { childList: true });
+  });
+  const firstOpen = performance.now();
   await featured.press('Enter');
+  await loading.waitFor();
+  assert.match(await loading.innerText(), /露天竞技场/);
+  await page.locator('#scene-loading-photo').waitFor();
+  assert.equal(await page.locator('#replay-return').innerText(), '返回训练历史');
+  if (process.env.PPKDC_DESK_QA_DIR) {
+    await page.locator('#scene-loading-step').filter({ hasText: /读取|载入|初始化/ }).waitFor();
+    await page.screenshot({ path: join(process.env.PPKDC_DESK_QA_DIR, 'replay-loading.png') });
+  }
   await page.waitForFunction(() => document.querySelector('#race-record').value.startsWith('local~original-model~'));
   const pause = page.locator('#pause-3d');
+  await loading.waitFor({ state: 'hidden', timeout: 120000 });
+  const firstFrame = (performance.now() - firstOpen) / 1000;
   await page.locator('#pause-3d:enabled').waitFor({ timeout: 120000 });
+  const coldSeconds = (performance.now() - firstOpen) / 1000;
+  assert.equal(await loading.isVisible(), false);
+  const phases = await page.evaluate(() => window.loadingSteps);
+  for (const stage of ['赛道数据','地图和车型资源','初始化比赛画面']) assert.ok(phases.some(phase => phase.includes(stage)), stage);
   await pause.click();
   assert.equal(await pause.innerText(), '继续');
   assert.match(await page.locator('#scene-playback-status').innerText(), /已暂停/);
@@ -96,11 +119,40 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.activeElement.dataset.action === 'history');
   assert.ok(await sourceTraining.evaluate(button => button === document.activeElement));
+  await page.evaluate(() => history.back());
+  await page.waitForURL('**/#overview', { timeout: 10000 });
+  const overviewPlay = page.locator('#all-best-records button').first();
+  assert.ok((await overviewPlay.boundingBox()).height >= 44);
+  await page.locator('#menu-toggle').press('Enter');
+  await page.locator('[data-nav=data]').click();
   const record = page.locator('#archive-records li').first();
-  await record.getByRole('button', { name: '播放回放' }).press('Enter');
-  await page.locator('#pause-3d:enabled').waitFor();
+  const play = record.getByRole('button', { name: '播放回放' });
+  for (const target of [play, sourceTraining, record.locator('summary')]) assert.ok((await target.boundingBox()).height >= 44);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await sourceTraining.press('Enter');
+  await featured.waitFor();
+  const repeatOpen = performance.now();
+  await featured.press('Enter');
+  await loading.waitFor();
+  await loading.waitFor({ state: 'hidden', timeout: 120000 });
+  const repeatFrame = (performance.now() - repeatOpen) / 1000;
+  await page.locator('#pause-3d:enabled').waitFor({ timeout: 120000 });
+  console.log('点击至画面就绪和可暂停（秒）', { firstFrame: firstFrame.toFixed(1), repeatFrame: repeatFrame.toFixed(1),
+    firstPause: coldSeconds.toFixed(1), repeatPause: ((performance.now() - repeatOpen) / 1000).toFixed(1), phases });
   assert.equal(await page.frameLocator('#game-scene').locator('html').getAttribute('lang'), 'en');
-  await page.locator('#replay-return').click();
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(() => document.querySelector('#model-history-dialog').open && document.activeElement.textContent.startsWith('播放第 1 名'));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.activeElement.dataset.action === 'history');
+  await play.press('Enter');
+  await loading.waitFor();
+  assert.equal(await page.locator('#replay-return').innerText(), '返回模型成绩');
+  await page.locator('#stop-3d').press('Enter');
+  await page.locator('#scene-playback-status').filter({ hasText:'已停止' }).waitFor();
+  assert.equal(await loading.isVisible(), false);
+  await page.locator('#play-3d').press('Enter');
+  await loading.waitFor();
+  await page.locator('#replay-return').press('Enter');
   await page.waitForFunction(() => document.activeElement.dataset.action === 'play');
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByRole('link', { name: '实机回放', exact: true }).first().click();

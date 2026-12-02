@@ -14,6 +14,18 @@ export const customSchema = Object.fromEntries([
   ['cores', { label: 'CPU 核心上限', default: 1, min: 1, max: 8, launch: true }],
 ]);
 
+function parameterError(key, message) {
+  return Object.assign(new TypeError(message), { parameter: key });
+}
+
+export function validateSeeds(seeds, continuingModel) {
+  if (!Array.isArray(seeds) || !seeds.length || seeds.length > 8 || new Set(seeds).size !== seeds.length ||
+      !seeds.every(value => Number.isInteger(value) && value >= 0 && value <= customSchema.seed.max)) {
+    throw parameterError('seeds', '请输入 1 至 8 个不同的随机种子。');
+  }
+  if (continuingModel && seeds.length > 1) throw parameterError('seeds', '续练同一模型时请选择一个种子。');
+}
+
 export function validateCustomParameters(profile) {
   if (profile?.format !== customFormat || !profile.parameters || typeof profile.parameters !== 'object' ||
       Array.isArray(profile.parameters) || !Object.keys(profile.parameters).length ||
@@ -29,7 +41,7 @@ export function validateCustomParameters(profile) {
     const valid = typeof rule.default === 'boolean' ? typeof value === 'boolean' && Object.keys(entry).length === 1 :
       [min, max, value].every(n => Number.isFinite(n) && (rule.step || Number.isInteger(n))) &&
       rule.min <= min && min <= value && value <= max && max <= rule.max && Object.keys(entry).length === 3;
-    if (!valid) throw new TypeError(rule.label + '的范围或数值无效。');
+    if (!valid) throw parameterError(key, rule.label + '的范围或数值无效。');
     (rule.launch ? launch : settings)[key] = value;
   }
   return { settings, launch };
@@ -52,15 +64,15 @@ export function validateSettings(overrides = {}) {
     const valid = typeof rule?.default === 'boolean' ? typeof value === 'boolean'
       : Array.isArray(entries) && entries.length > 0 && entries.length <= 20 && new Set(entries).size === entries.length &&
         entries.every(n => Number.isFinite(n) && n >= rule?.min && n <= rule?.max && (rule.step || Number.isInteger(n)));
-    if (!valid) throw new TypeError((rule?.label ?? key) + '超出支持范围。');
+    if (!valid) throw parameterError(key, (rule?.label ?? key) + '超出支持范围。');
   }
   if (settings.nSteps % settings.batchSize || settings.evaluationInterval % settings.nSteps || settings.nSteps % settings.environments) {
-    throw new TypeError('采样步数须能被批量大小和环境数整除，阶段评估间隔须与采样步数对齐。');
+    throw parameterError('nSteps', '采样步数须能被批量大小和环境数整除，阶段评估间隔须与采样步数对齐。');
   }
   if ((settings.earlyPatience || settings.regressionPatience) && !settings.evaluationInterval) {
-    throw new TypeError('按评估结果停止需要开启阶段评估。');
+    throw parameterError('evaluationInterval', '按评估结果停止需要开启阶段评估。');
   }
-  if (settings.multiHeadActions && !settings.instant) throw new TypeError('五头动作需要开启瞬时加速键。');
+  if (settings.multiHeadActions && !settings.instant) throw parameterError('instant', '五头动作需要开启瞬时加速键。');
   return settings;
 }
 
