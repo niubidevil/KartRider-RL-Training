@@ -1,4 +1,4 @@
-# KartRider 强化训练
+# KartRider 《跑跑卡丁车》 AI强化训练框架
 
 简体中文 · [English](./README.en.md) · [非商业使用许可](./LICENSE)
 
