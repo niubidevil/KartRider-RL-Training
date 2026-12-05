@@ -10,6 +10,21 @@ from shutil import copyfile
 from time import perf_counter, time_ns
 from uuid import uuid4
 
+if __name__ == "__main__":
+    dispatch_claim = os.environ.pop("PPKDC_DISPATCH_CLAIM", None)
+    if dispatch_claim:
+        try:
+            # Keep this handle open until process exit so Windows releases the claim even after a crash.
+            dispatch_handle = open(dispatch_claim, "x+b", buffering=0)
+            if os.name == "nt":
+                from msvcrt import LK_NBLCK, locking
+                locking(dispatch_handle.fileno(), LK_NBLCK, 1)
+                if dispatch_handle.read(1):
+                    raise SystemExit("Training dispatch was revoked.")
+            dispatch_handle.write(str(os.getpid()).encode("ascii"))
+        except FileExistsError:
+            raise SystemExit("Training dispatch was revoked or already claimed.") from None
+
 from training_metrics import MeasuredPPO as PPO
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.utils import FloatSchedule
@@ -121,9 +136,12 @@ def evaluate(environment, model, cruise, qualification=False, capture=False, sce
             return result
 
 
-def configure_cpu(cores):
+def configure_cpu(cores, slots=None):
     torch.set_num_threads(cores)
     if os.name != "nt":
+        if slots is not None and hasattr(os, "sched_setaffinity"):
+            available = sorted(os.sched_getaffinity(0))
+            os.sched_setaffinity(0, {available[index] for index in slots})
         return
     import ctypes
     from ctypes import wintypes
@@ -142,7 +160,8 @@ def configure_cpu(cores):
     ):
         raise ctypes.WinError(ctypes.get_last_error())
     available = [1 << i for i in range(process_mask.value.bit_length()) if process_mask.value & (1 << i)]
-    if not kernel.SetProcessAffinityMask(handle, sum(available[:cores])):
+    selected = available[:cores] if slots is None else [available[index] for index in slots]
+    if not kernel.SetProcessAffinityMask(handle, sum(selected)):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
@@ -412,7 +431,7 @@ def execute(args):
     session_started = perf_counter()
     checkpoint = args.output / "checkpoint.zip"
     pause_marker = args.output / "pause.request"
-    configure_cpu(args.cores)
+    configure_cpu(args.cores, getattr(args, "cpu_slots", None))
     saved_state = read_checkpoint(checkpoint) if args.continue_session else None
     saved = saved_state["config"] if saved_state is not None else None
     saved_device = saved_state.get("sampling", {}).get("device", "cpu") if saved_state is not None else None
@@ -581,7 +600,8 @@ def execute(args):
                 emit('paused', steps=model.num_timesteps, completedRaces=completed_races,
                      reason=config.get('stopReason'), **segment_progress)
                 return
-            emit('segment-ready', steps=model.num_timesteps, completedRaces=completed_races, **segment_progress)
+            emit('segment-ready', steps=model.num_timesteps, completedRaces=completed_races,
+                 queuedAt=time_ns() // 1_000_000, **segment_progress)
             if args.yield_segment:
                 return
         if automatic and previous_stop == 'time-budget':
@@ -709,7 +729,8 @@ def execute(args):
                     pause = True
                 pause = pause or pause_marker.exists()
                 if not pause and args.yield_segment:
-                    emit('segment-ready', steps=model.num_timesteps, completedRaces=completed_races, **segment_progress)
+                    emit('segment-ready', steps=model.num_timesteps, completedRaces=completed_races,
+                         queuedAt=time_ns() // 1_000_000, **segment_progress)
                     return
                 if not pause:
                     emit('segment-ready', steps=model.num_timesteps, completedRaces=completed_races, **segment_progress)
@@ -746,6 +767,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--qualification", action="store_true")
     parser.add_argument("--cores", type=int, choices=range(1, 9), default=1)
+    parser.add_argument("--cpu-slots", type=lambda value: tuple(map(int, value.split(","))))
     parser.add_argument("--device", choices=("cpu", "cuda"))
     parser.add_argument("--policy-mode", choices=("speed", "full"), default="full")
     parser.add_argument("--track", default=DEFAULT_TRACK)

@@ -84,7 +84,7 @@ test('the worker process picks up a queued job and publishes its existing result
     const training = join(worker, 'training');
     await Promise.all([mkdir(cache, { recursive: true }), mkdir(workerCode, { recursive: true }), mkdir(training, { recursive: true })]);
     await Promise.all([
-      ...['agent.mjs', 'jobs.mjs', 'race-catalog.mjs', 'race-catalog.json', 'game-version.mjs',
+      ...['agent.mjs', 'jobs.mjs', 'local-training-resources.mjs', 'race-catalog.mjs', 'race-catalog.json', 'game-version.mjs',
         'recording-format.mjs', 'resource-state.mjs', 'training-settings.mjs', 'vehicle-assets.json', 'publication.mjs', 'task-monitor.mjs']
         .map(file => copyFile(join('web-sim', file), join(workerCode, file))),
       copyFile(join('training', 'settings.json'), join(training, 'settings.json')),

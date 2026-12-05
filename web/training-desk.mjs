@@ -3,13 +3,13 @@ import { selectionTitle } from './race-selection.mjs';
 import { canPauseTraining, courseTitle } from './workbench.mjs';
 import { action, bestTime, currentCard, element as node, historyTable, metric, performancePanel, showLineage, started, stateLabel } from './task-monitor.mjs';
 
-export const activeTraining = job => ['queued', 'running', 'pausing', 'evaluating'].includes(job.status);
+export const activeTraining = job => ['queued', 'starting', 'running', 'pausing', 'evaluating'].includes(job.status);
 const outcomes = { finished: '完赛', stalled: '停滞', timeout: '超时', 'drill-clear': '通过目标赛段' };
 const protocolName = job => job.raceProtocol?.definition?.physics === 'kartsim-vehicle-v1' || job.settings?.originalVehicle
   ? '原车物理' : '旧夹具物理';
 const number = new Intl.NumberFormat('zh-CN');
 
-export function initializeTrainingDesk(select, pause, refresh) {
+export function initializeTrainingDesk(select, taskAction, refresh) {
   const cards = get('current-job-cards');
   const dialog = get('training-analysis');
   const analysisStatus = get('analysis-status');
@@ -166,9 +166,9 @@ export function initializeTrainingDesk(select, pause, refresh) {
     if (job) showLineage(job, all, get('task-lineage'), get('analysis-lineage'));
   };
   const controls = {
-    analyze, lineage, inspect: select, pause, canPause: canPauseTraining,
+    analyze, lineage, inspect: select, taskAction, canPause: canPauseTraining,
     canResume: job => !job.remote && job.versionReady !== false && (job.hasPolicy || job.imported && job.recoverable) &&
-      ['complete', 'paused', 'failed'].includes(job.status) && job.policyMode !== 'speed',
+      ['complete', 'paused', 'failed', 'cancelled'].includes(job.status) && !job.slotOccupied && job.policyMode !== 'speed',
     live: job => {
       dispatchEvent(new CustomEvent('ppkdc-live-model', { detail: { name: job.name, track: job.track,
         kart: job.kart, label: job.modelLabel, generation: job.liveGeneration } }));
@@ -231,9 +231,13 @@ export function initializeTrainingDesk(select, pause, refresh) {
   }
   setInterval(countdowns, 1000);
 
-  function render(jobs, archiveRuns, models, driverUpdates) {
+  function render(jobs, archiveRuns, models, driverUpdates, scheduler) {
     all = new Map(archiveRuns.map(job => [job.name, job]));
     for (const job of jobs) all.set(job.name, { ...all.get(job.name), ...job });
+    scheduler?.queue.forEach(({ name, wait }, index) => {
+      const job = all.get(name);
+      if (job) Object.assign(job, { queuePosition: index + 1, queueWait: wait });
+    });
     for (const model of models) {
       for (const member of model.selections) {
         const job = all.get(member.name);
@@ -249,15 +253,19 @@ export function initializeTrainingDesk(select, pause, refresh) {
     setFilter(filters[1], history.filter(job => job.track).map(job => [job.track, selectionTitle(job).split(' / ')[0]]), '全部地图');
     setFilter(filters[2], history.filter(job => job.kart != null).map(job => [job.kart, selectionTitle(job).split(' / ').at(-1)]), '全部车型');
     const historySignature = JSON.stringify(history.map(job => [job.name, selectionTitle(job), modelFor.get(job.name), job.modelLabel, job.status, started(job), job.seed,
-      bestTime(job), job.monitor?.last, job.monitor?.pace?.elapsedSeconds, job.monitor?.exports, job.hasPolicy, job.liveGeneration, job.recoverable, job.versionReady]));
+      bestTime(job), job.monitor?.last, job.monitor?.pace?.elapsedSeconds, job.monitor?.exports, job.hasPolicy,
+      job.liveGeneration, job.recoverable, job.versionReady, job.slotOccupied, job.groupBlocking]));
     if (document.documentElement.dataset.page === 'training-history' && historyKey !== historySignature) {
       historyKey = historySignature;
       drawHistory();
     }
     const active = [...all.values()].filter(activeTraining).sort((a, b) =>
+      (a.queuePosition ?? 0) - (b.queuePosition ?? 0) ||
       (bestTime(a) ?? Infinity) - (bestTime(b) ?? Infinity) || a.name.localeCompare(b.name));
     get('training-active-count').textContent = active.length ? String(active.length) : '';
-    get('current-count').textContent = '进行中 ' + active.length + ' 个';
+    get('current-count').textContent = scheduler
+      ? '本机运行 ' + scheduler.occupied + '/' + scheduler.slots + ' · 排队 ' + scheduler.queue.length
+      : '进行中 ' + active.length + ' 个';
     if (document.documentElement.dataset.page !== 'training-current') return;
     const empty = get('current-jobs-empty');
     empty.hidden = active.length > 0;
@@ -268,7 +276,8 @@ export function initializeTrainingDesk(select, pause, refresh) {
     }
     const signature = JSON.stringify(active.map(job => [job.name, job.modelLabel, selectionTitle(job), job.status, job.monitor, job.progress, job.steps,
       job.targetRaces, job.completedRaces, job.trainingSeconds, job.segmentProgress, job.sessionSeconds, job.trainingElapsedSeconds,
-      job.sealedSteps, job.versionReady, job.hasPolicy, job.settings, bestTime(all.get(job.derivedFrom?.run ?? job.resume))]));
+      job.sealedSteps, job.versionReady, job.hasPolicy, job.settings, job.queuePosition, job.queueWait, job.allocation,
+      bestTime(all.get(job.derivedFrom?.run ?? job.resume))]));
     if (signature === cardKey) return;
     cardKey = signature;
     const open = new Set([...cards.querySelectorAll('details[open]')].map(detail =>

@@ -337,7 +337,7 @@ async function browserPages() {
       replays: { farthest: { id: 'local~ui-history~train-000000000064-aaaaaaaa', outcome: 'stalled', timeMs: 9900, distance: 147 } } };
     await page.route('**/api/status?*', async route => {
       const response = await route.fetch();
-      await route.fulfill({ response, json: { ...await response.json(), jobs: [
+      await route.fulfill({ response, json: { ...await response.json(), scheduler: { slots: 1, occupied: 1, queue: [] }, jobs: [
         { ...history, name: 'zzz-earlier', createdAt: '2026-11-20T11:00:00Z', monitor: {} }, automatic, history,
       ] } });
     });
@@ -359,7 +359,8 @@ async function browserPages() {
     const cards = page.locator('#current-job-cards article[data-job="ui-automatic"]');
     await cards.waitFor();
     await page.getByRole('link', { name: '新建任务', exact: true }).first().click();
-    await page.locator('#training button[type=submit]:disabled').waitFor();
+    await page.locator('#training button[type=submit]:enabled').waitFor();
+    await page.locator('#launch-hint').filter({ hasText: '训练槽已满，派发后将排队' }).waitFor();
     await page.getByRole('link', { name: /^当前任务/ }).click();
     await cards.waitFor();
     if (process.env.PPKDC_DESK_QA_DIR) await page.screenshot({ path: join(process.env.PPKDC_DESK_QA_DIR, 'current-task-desktop.png') });

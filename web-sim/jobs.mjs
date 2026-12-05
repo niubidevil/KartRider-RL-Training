@@ -11,6 +11,7 @@ import { gameRevision } from './game-version.mjs';
 import { pinnedGameRevision, recordFrameMs } from './recording-format.mjs';
 import { committedBatchStep, committedRecord, hasPublishedPolicy, publishedFile, publishedState } from './publication.mjs';
 import { bestOfficial, taskMonitor, taskPace } from './task-monitor.mjs';
+import { allocateTraining } from './local-training-resources.mjs';
 
 export const validRunName = name => typeof name === 'string' && /^[a-z0-9][a-z0-9_-]{0,100}$/i.test(name);
 export const sameModelId = (left, right) => validRunName(left) && validRunName(right) &&
@@ -60,12 +61,25 @@ function conflict(message) {
   return Object.assign(new Error(message), { statusCode: 409 });
 }
 
-export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) {
+export function trainingJobs(root, python, stateDir, runs = join(root, 'runs'),
+    { canAdvance = () => true, cudaReady = () => true } = {}) {
   mkdirSync(stateDir, { recursive: true });
   cleanDeletedModels(runs);
   const jobFile = name => join(stateDir, name + '.json');
   const jobLog = name => join(stateDir, name + '.log');
   const runDirectory = name => join(runs, name);
+  const schedulerFile = join(stateDir, 'preferences', 'training-slots.json');
+  const claimFile = (name, attempt) => join(stateDir, name + '.' + attempt + '.claim');
+  const slotLimit = () => {
+    if (!existsSync(schedulerFile)) return 1;
+    try {
+      const { slots } = JSON.parse(readFileSync(schedulerFile, 'utf8')) ?? {};
+      return Number.isInteger(slots) && slots >= 1 && slots <= 4 ? slots : 1;
+    } catch (error) {
+      if (error instanceof SyntaxError || error.code === 'ENOENT') return 1;
+      throw error;
+    }
+  };
   const currentVersion = job => (job.gameRevision ?? pinnedGameRevision) === gameRevision;
   const savedJob = name => validRunName(name) && existsSync(jobFile(name))
     ? JSON.parse(readFileSync(jobFile(name), 'utf8')) : null;
@@ -78,13 +92,94 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
   function selectionError(job) {
     if (!currentVersion(job)) return '请切换至训练任务所用的游戏端版本。';
     try { requireSelection(job); } catch (error) { return error.message; }
+    if (job.resume && !job.pendingResume) {
+      try {
+        if (!existsSync(publishedFile(runDirectory(job.resume), 'policy.zip',
+          undefined, job.derivedFrom?.generation ?? job.resumeGeneration))) return '来源模型封存已不可用。';
+      } catch (error) {
+        return '无法读取来源模型封存 · ' + error.message;
+      }
+    }
     return '';
   }
 
-  function availableQueue(all) {
-    const blocked = new Set(all.filter(job => !job.continuedAs && (job.status === 'failed' || job.status === 'paused' &&
-      !(job.automatic && ['step-budget', 'time-budget'].includes(job.stopReason)))).map(job => job.group));
-    return all.filter(job => job.queued && !job.queueProblem && !blocked.has(job.group));
+  function dispatchState(job, lastEvent) {
+    if (job.cancelled) return 'ended';
+    if (!job.dispatch) {
+      // Older tasks have no claim lock. A terminal log is their durable exit record.
+      if (['complete', 'paused'].includes(lastEvent) ||
+          (lastEvent === 'segment-ready' && job.group && !job.trainingSeconds)) return 'ended';
+      return processExists(job.pid) ? 'occupied' : 'ended';
+    }
+    const claim = claimFile(job.name, job.dispatch.id);
+    let marker;
+    try { marker = readFileSync(claim, 'utf8'); }
+    catch (error) {
+      if (error.code === 'EBUSY') return 'occupied';
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (marker === 'revoked') return 'retry';
+    if (Number(marker) > 0) {
+      // Windows locks the claim's first byte for the actual trainer lifetime.
+      // A readable claimed marker then belongs to an exited trainer, regardless of PID reuse.
+      if (process.platform === 'win32' && job.dispatch.lockedClaim) return 'ended';
+      return processExists(Number(marker)) ? 'occupied' : 'ended';
+    }
+    if (job.dispatch.failed) return 'ended';
+    if (Date.now() - job.dispatch.time < 60_000 || processExists(job.pid)) return 'occupied';
+    try {
+      writeFileSync(claim, 'revoked', { flag: marker === undefined ? 'wx' : 'r+' });
+    } catch (error) {
+      if (error.code === 'EEXIST' || error.code === 'EBUSY') return 'occupied';
+      throw error;
+    }
+    return 'retry';
+  }
+
+  function restoreDispatch(job) {
+    const { continued, history } = job.dispatch;
+    const restored = { ...job, queued: true, pid: null, allocation: undefined, dispatch: undefined,
+      pendingResume: continued || undefined, pendingHistory: history };
+    writeJson(jobFile(job.name), restored);
+    return restored;
+  }
+
+  function queuedJobs(all) {
+    return all.filter(job => job.queued).sort((a, b) =>
+      a.queueTime - b.queueTime || (a.queueOrder ?? 0) - (b.queueOrder ?? 0) ||
+      a.name.localeCompare(b.name));
+  }
+
+  function queueWait(job, all) {
+    if (job.queueProblem) return job.queueProblem;
+    if (job.device === 'cuda' && !cudaReady()) return '等待可用 CUDA 运行时';
+    if (all.some(item => item.name !== job.name && item.slotOccupied && sameModelId(modelOf(item), modelOf(job)))) {
+      return '等待同一模型的训练结束';
+    }
+    if (!job.group) return '';
+    const group = all.filter(item => item.group === job.group && item.name !== job.name);
+    if (!job.pendingResume && group.some(item => item.queued && (item.pendingResume ||
+        (item.completedSegments < job.completedSegments ||
+          item.completedSegments === job.completedSegments && item.groupOrder < job.groupOrder)))) {
+      return '等待前序种子';
+    }
+    if (group.some(item => item.slotOccupied ||
+        (item.continuedAs ? all.some(next => next.name === item.continuedAs && (next.queued || next.slotOccupied)) :
+          !item.queued && ['failed', 'paused'].includes(item.status) &&
+          !(item.automatic && ['step-budget', 'time-budget'].includes(item.stopReason))))) {
+      return '等待同组训练继续或结束';
+    }
+    return '';
+  }
+
+  function nextOrder(all = list()) {
+    return all.reduce((order, job) => Math.max(order, job.queueOrder ?? 0), 0) + 1;
+  }
+
+  function requireModelIdle(id, all) {
+    if (all.some(job => sameModelId(modelOf(job), id) && (job.queued || job.slotOccupied))) {
+      throw conflict('此模型已有运行中或排队的训练。');
+    }
   }
 
   function inspect(job, omitted = () => false) {
@@ -123,7 +218,9 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     }
     const evaluating = last?.event === 'evaluating';
     const complete = last?.event === 'complete';
-    const running = processExists(job.pid);
+    const dispatch = dispatchState(job, last?.event);
+    if (dispatch === 'retry') job = restoreDispatch(job);
+    const running = dispatch === 'occupied';
     const directory = runDirectory(job.name);
     const hasRun = existsSync(directory);
     let recorded = new Set();
@@ -152,9 +249,11 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     const pauseRequested = existsSync(join(directory, 'pause.request'));
     const segmentReady = job.automatic && !running && last?.event === 'segment-ready';
     const paused = last?.event === 'paused' || segmentReady && pauseRequested;
-    const queued = job.queued || (segmentReady && !!job.group && !paused);
-    const queueProblem = queued ? selectionError(job) : '';
-    const phase = queued ? 'queued' : complete ? 'complete' : paused ? (running ? 'pausing' : 'paused') : !running ? 'failed'
+    const queued = !job.cancelled && (job.queued || (segmentReady && !!job.group && !paused));
+    const queueProblem = queued ? selectionError({ ...job, pendingResume: job.pendingResume || segmentReady }) : '';
+    const starting = running && job.dispatch && (!start || attempt < 0 || events[attempt].dispatch !== job.dispatch.id);
+    const phase = job.cancelled ? 'cancelled' : queued ? 'queued' : starting ? 'starting' :
+      complete ? 'complete' : paused ? (running ? 'pausing' : 'paused') : !running ? 'failed'
       : pauseRequested ? 'pausing' : evaluating ? 'evaluating' : 'running';
     const segment = latest.findLast(event => typeof event.completedSegments === 'number') ??
       events.findLast(event => typeof event.completedSegments === 'number' && event.steps <= sealedSteps);
@@ -175,7 +274,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       ...taskPace({ ...job, startSteps: earlierStart?.startSteps }, updates, Date.parse(launchTime)),
       finishAware: job.policyMode === 'full' || job.policyMode === 'speed' ? false : null };
     return {
-      ...job, ...selectionOf(job), queued,
+      ...job, ...selectionOf(job), queued, slotOccupied: running,
+      queueTime: (segmentReady && !job.queued ? last.queuedAt : job.queuedAt) ?? (Date.parse(job.createdAt) || 0),
       createdAt: job.createdAt ?? changes[0]?.time ?? null, monitor,
       progress: Math.min(job.trainingSeconds || job.automatic || job.fixedInterval || job.checkpointRaces ? Infinity : job.steps,
         Math.max(0, (update?.steps ?? start?.steps ?? sealedSteps) - (earlierStart?.startSteps ?? 0))),
@@ -184,6 +284,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       sealedRaces: Math.max(start?.completedRaces ?? 0, sealedEvent?.completedRaces ?? 0),
       status: phase, recoverable: existsSync(join(directory, 'checkpoint.zip')), hasPolicy: hasPublishedPolicy(directory),
       versionReady: currentVersion(job), queueProblem,
+      groupBlocking: Boolean(job.group && !job.continuedAs && !running && ['failed', 'paused'].includes(phase) &&
+        !(job.automatic && ['step-budget', 'time-budget'].includes(last?.reason))),
       stepsPerSecond: metrics?.stepsPerSecond, sessionSeconds: metrics?.sessionSeconds,
       trainingElapsedSeconds: metrics?.trainingElapsedSeconds,
       courseDecisions: events.findLast(event => event.courseDecisions)?.courseDecisions,
@@ -214,17 +316,13 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       .sort((a, b) => b.name.localeCompare(a.name));
   }
 
-  function idle() {
-    if (list().some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
-      throw conflict('本机训练槽正在使用。');
-    }
-  }
-
-  function launch(job, continued, history) {
-    const reason = selectionError(job);
+  function launch(job, continued, history, allocation) {
+    const reason = selectionError({ ...job, pendingResume: continued });
     if (reason) throw conflict(reason);
     const directory = runDirectory(job.name);
-    const args = ['-u', join(root, 'training', 'train.py'), '--output', directory, '--cores', String(job.cores)];
+    const trainingThreads = allocation.cpuSlots.length;
+    const args = ['-u', join(root, 'training', 'train.py'), '--output', directory, '--cores', String(trainingThreads),
+      '--cpu-slots', allocation.cpuSlots.join(',')];
     if (job.modelId) args.push('--ranked-records');
     if (job.fastestOnly) args.push('--fastest-only');
     args.push('--learning-rate', String(job.learningRate));
@@ -257,19 +355,34 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     }
     const logPath = join(stateDir, job.name + '.log');
     const handle = openSync(logPath, 'a');
+    const dispatch = { id: randomUUID(), time: Date.now(), continued, history, lockedClaim: process.platform === 'win32' };
+    const committed = { ...job, queued: false, pendingResume: undefined, pendingHistory: undefined, pid: null,
+      allocation, trainingThreads, dispatch };
+    writeJson(jobFile(job.name), committed);
     try {
       writeFileSync(handle, JSON.stringify({
-        event: 'launch', time: new Date().toISOString(), continued, learningRate: job.learningRate,
+        event: 'launch', time: new Date().toISOString(), continued, learningRate: job.learningRate, dispatch: dispatch.id,
         ...(history ? { history } : {}),
       }) + '\n');
-      const child = spawn(python, args, { cwd: root, windowsHide: true, detached: true, stdio: ['ignore', handle, handle] });
-      child.on('error', error => writeFileSync(logPath, String(error) + '\n', { flag: 'a' }));
+      const child = spawn(python, args, { cwd: root, windowsHide: true, detached: true, stdio: ['ignore', handle, handle],
+        env: { ...process.env, PPKDC_DISPATCH_CLAIM: claimFile(job.name, dispatch.id) } });
+      child.on('error', error => {
+        writeFileSync(logPath, String(error) + '\n', { flag: 'a' });
+        const saved = savedJob(job.name);
+        if (saved?.dispatch?.id === dispatch.id) writeJson(jobFile(job.name), { ...saved, dispatch: { ...dispatch, failed: true } });
+      });
       child.unref();
-      writeJson(jobFile(job.name), { ...job, queued: false, pid: child.pid ?? null });
+      writeJson(jobFile(job.name), { ...committed, pid: child.pid ?? null });
     } finally {
       closeSync(handle);
     }
-    return { name: job.name, modelId: modelOf(job) };
+  }
+
+  function enqueue(job, resume, history) {
+    writeJson(jobFile(job.name), { ...job, cancelled: false, queued: true, pendingResume: resume,
+      pendingHistory: history, pid: null, dispatch: undefined, allocation: undefined, queuedAt: Date.now(), queueOrder: nextOrder() });
+    api.advance();
+    return { name: job.name, modelId: modelOf(job), waiting: savedJob(job.name).queued };
   }
 
   function catalog(currentJobs = list()) {
@@ -303,6 +416,20 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
   const api = {
     list, catalog,
     savedFastestMode: name => savedJob(name)?.fastestOnly === true,
+    scheduler(all = list()) {
+      const slots = slotLimit();
+      const active = all.filter(job => job.slotOccupied);
+      const queue = queuedJobs(all).map(job => ({ name: job.name, wait: queueWait(job, all) ||
+        allocateTraining(job, active, slots).wait || '等待调度' }));
+      return { slots, occupied: active.length, queue };
+    },
+    setSlots(slots) {
+      if (!Number.isInteger(slots) || slots < 1 || slots > 4) throw new TypeError('本机训练槽须为 1 至 4。');
+      mkdirSync(join(stateDir, 'preferences'), { recursive: true });
+      writeJson(schedulerFile, { slots });
+      api.advance();
+      return api.scheduler();
+    },
     owner: name => savedJob(name)?.modelId ?? name,
     legacy: name => !savedJob(name)?.modelId,
     registerImport(name, metadata) {
@@ -340,12 +467,20 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
     },
     advance() {
       const all = list();
-      if (all.some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) return;
-      const queued = availableQueue(all)
-        .sort((a, b) => a.completedSegments - b.completedSegments || a.groupOrder - b.groupOrder)[0];
-      if (!queued) return;
-      const job = JSON.parse(readFileSync(jobFile(queued.name), 'utf8'));
-      launch(job, !job.queued);
+      if (!canAdvance()) return;
+      const slots = slotLimit();
+      const occupying = all.filter(job => job.slotOccupied);
+      for (const queued of queuedJobs(all)) {
+        if (occupying.length >= slots) break;
+        if (occupying.some(item => (queued.group && item.group === queued.group) ||
+            sameModelId(modelOf(item), modelOf(queued))) || queueWait(queued, all)) continue;
+        const job = savedJob(queued.name);
+        const { allocation } = allocateTraining(job, occupying, slots);
+        if (!allocation) continue;
+        const continued = Boolean(job.pendingResume || !job.queued);
+        launch({ ...job, ...job.pendingResume }, continued, job.pendingHistory, allocation);
+        occupying.push({ ...job, status: 'starting', allocation });
+      }
     },
     log(name) {
       if (!validRunName(name) || !existsSync(jobFile(name))) return null;
@@ -454,8 +589,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
           throw new TypeError('来源模型必须与训练的赛道、车型和控制模式一致。');
         }
       }
-      idle();
-      if (availableQueue(list()).length) throw conflict('已有多种子任务待执行。');
+      const all = list();
+      if (values.modelId) requireModelIdle(values.modelId, all);
       const name = requestedName ?? new Date().toISOString().replace(/[-:.TZ]/g, '') + '-' + randomUUID().slice(0, 8);
       const job = { name, createdAt: new Date().toISOString(), ...selection, steps, seed: seeds[0], learningRate, resume, cores, qualification, policyMode, settings, fixedInterval,
         targetRaces, checkpointRaces, autoRaceBudget, automatic, device };
@@ -473,12 +608,14 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
         job.group = name;
         job.groupOrder = 1;
         const staged = [];
+        const order = nextOrder(all);
         try {
           for (const [index, groupSeed] of seeds.entries()) {
             const next = { ...job, name: index ? name + '-s' + (index + 1) : name,
-              seed: groupSeed, queued: true, groupOrder: index + 1 };
+              seed: groupSeed, queued: true, groupOrder: index + 1, queuedAt: Date.parse(job.createdAt), queueOrder: order + index };
             if (modelLabel) Object.assign(next, { modelId: next.name, modelLabel: modelLabel + ' · 种子 ' + groupSeed });
             const file = jobFile(next.name);
+            next.pendingHistory = initialHistory(next);
             writeJson(file, next);
             staged.push(file);
           }
@@ -487,13 +624,14 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
           throw error;
         }
       }
-      if (modelLabel && seeds.length > 1) job.modelLabel += ' · 种子 ' + job.seed;
-      return { ...launch(job, false, initialHistory(job)), queued: seeds.length - 1 };
+        api.advance();
+        return { name, modelId: name, waiting: savedJob(name).queued, queued: seeds.length - 1 };
+      return { ...enqueue(job, undefined, initialHistory(job)), queued: 0 };
     },
     derive(name, values) {
       if (!validRunName(name)) throw new TypeError('来源任务编号无效。');
       const current = existsSync(jobFile(name)) ? inspect(JSON.parse(readFileSync(jobFile(name), 'utf8'))) : null;
-      if (current && ['queued', 'running', 'pausing', 'evaluating'].includes(current.status)) {
+      if (current && (current.queued || current.slotOccupied)) {
         throw conflict('暂停来源任务后可从已验证封存派生。');
       }
       const directory = runDirectory(name);
@@ -536,8 +674,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       const hasLog = existsSync(log);
       if (!hasRun && !hasTask && !hasLog) return false;
       const source = hasTask ? inspect(JSON.parse(readFileSync(task, 'utf8'))) : null;
-      if (source?.queued || processExists(source?.pid) || list().some(job =>
-        sameModelId(job.resume, name) && ['queued', 'running', 'pausing', 'evaluating'].includes(job.status))) {
+      if (source?.queued || source?.slotOccupied || list().some(job =>
+        sameModelId(job.resume, name) && (job.queued || job.slotOccupied))) {
         throw conflict('该模型正在使用，请先结束相关训练。');
       }
       if (preflight) return true;
@@ -555,6 +693,11 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
       const job = JSON.parse(readFileSync(jobFile(name), 'utf8'));
       const current = inspect(job);
       if (action === 'pause') {
+      if (action === 'cancel') {
+        if ((!current.queued && !current.groupBlocking) || current.slotOccupied) throw conflict('仅排队项或阻塞同组的种子可以取消。');
+        writeJson(jobFile(name), { ...job, queued: false, cancelled: true, pendingResume: undefined, pendingHistory: undefined });
+        return { name, accepted: true };
+      }
         if (current.status === 'pausing') return { name, accepted: true };
         if (current.status !== 'running' && !((job.automatic || job.fastestOnly) && current.status === 'evaluating') ||
             !existsSync(runDirectory(name))) throw conflict('当前还不能暂停。');
@@ -562,7 +705,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
         return { name, accepted: true };
       }
       if (job.fastestOnly || values.fromBest === true) {
-        if (!['paused', 'failed', 'complete'].includes(current.status) || processExists(job.pid) ||
+        if (!['paused', 'failed', 'complete', 'cancelled'].includes(current.status) || current.slotOccupied ||
             !hasPublishedPolicy(runDirectory(name))) throw conflict('此任务尚未封存可用模型，或仍在运行。');
         const budget = values.trainingHours !== undefined ? { trainingHours: values.trainingHours } : (job.targetRaces || job.checkpointRaces)
           ? { targetRaces: values.appendRaces || job.targetRaces || job.checkpointRaces }
@@ -576,10 +719,10 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
         return resumed;
       }
       const completedRaceJob = current.status === 'complete' && !job.automatic && job.targetRaces > 0;
-      if ((!['paused', 'failed'].includes(current.status) && !completedRaceJob) || !current.recoverable || processExists(job.pid)) {
+      if ((!['paused', 'failed', 'cancelled'].includes(current.status) && !completedRaceJob) || !current.recoverable || current.slotOccupied) {
         throw conflict('该任务尚未封存检查点，或已经结束。');
       }
-      idle();
+      requireModelIdle(modelOf(job), list());
       const learningRate = values.learningRate ?? job.learningRate;
       if (!validRate(learningRate)) throw new TypeError('学习率超出支持范围。');
       const extra = values.appendSteps ?? 0;
@@ -608,7 +751,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs')) 
         throw new TypeError(job.automatic ? '已用完原定步数，请新建任务并提高步数或改用按局预算。' :
           '已达到步数上限，请同时追加训练步数。');
       }
-      return launch({ ...job, steps, targetRaces, learningRate }, true,
+      return enqueue({ ...job, trainingThreads: job.trainingThreads ?? job.cores }, { steps, targetRaces, learningRate },
         extra || extraRaces || learningRate !== job.learningRate ? { id: randomUUID(), fromStep: current.sealedSteps,
           fromRace: current.sealedRaces, settings: job.settings, learningRate, targetRaces: targetRaces - current.sealedRaces,
           steps: extra || Math.max(0, steps - current.progress) } : undefined);

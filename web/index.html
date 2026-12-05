@@ -218,7 +218,7 @@
               <h3>训练资源与种子</h3>
               <div class="standard-fields">
               <label>随机种子<input name="seed" type="number" min="0" max="4294967295" step="1" value="17" required><small>像给抽签排一个顺序。同一个数字适合重做相同实验。</small></label>
-              <label>CPU 核心上限<input name="cores" type="number" min="1" max="8" step="1" value="1" required><small>给训练几份电脑算力。电脑卡顿时可以选 1。</small></label>
+              <label>CPU 核心上限<input name="cores" type="number" min="1" max="8" step="1" value="1" required><small>本任务申请的逻辑核上限，启动时按本机训练槽和可用算力分配。</small></label>
               <label>策略训练设备<select name="device"><option value="cpu">CPU</option><option value="cuda" disabled>CUDA</option></select><small>赛局物理在 CPU 上运行。</small></label>
               <label>多种子对照<input name="seeds" placeholder="17, 29, 53"><small>最多 8 个种子，同一图车和预算，依次训练并分别留档。</small></label>
               </div>
@@ -262,6 +262,15 @@
         <section class="panel wide">
           <h1>控制台设置</h1>
           <label class="theme-choice">外观<select id="theme-mode"><option value="auto">自动</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+        </section>
+        <section class="panel" aria-labelledby="training-slots-heading">
+          <h2 id="training-slots-heading">本机训练槽</h2>
+          <form id="training-slots-form" class="actions">
+            <label>同时运行上限<select id="training-slots"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+            <button type="submit" disabled>保存训练槽</button>
+          </form>
+          <p class="muted">满槽后任务自动排队。有空槽且算力充足时启动。</p>
+          <p id="training-slots-status" role="status"></p>
         </section>
         <section class="panel" aria-labelledby="environment-heading">
           <div class="section-heading"><h2 id="environment-heading" tabindex="-1">环境检测</h2><button id="doctor">重新检测</button></div>

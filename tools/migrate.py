@@ -26,6 +26,7 @@ RESOURCE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,92}")
 DIRECTORIES = ("Docs", "test", "tools", "training", "web", "web-sim", "runs")
 ROOT_FILES = ("AGENTS.md", ".gitignore", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "README.en.md", "CONTRIBUTING.md")
 PERSONAL_RECORDS = ".runtime/jobs/preferences/personal-times.json"
+TRAINING_SLOTS = ".runtime/jobs/preferences/training-slots.json"
 LOCAL_REFERENCES = (
     "参考资料/AAA关于V8Context的一些思路与资料.docx",
     "参考资料/AI长期记忆约定.zip",
@@ -82,7 +83,7 @@ def allowed(name, published_only=True):
         kind, item, filename = relative
         return (kind == "tracks" and filename in ("track.rho", "thumb.png")) or (
             kind == "vehicles" and item.isascii() and item.isdecimal() and filename == "model.glb")
-    return name in (*ROOT_FILES, *LOCAL_REFERENCES, PERSONAL_RECORDS, GAME_PREFERENCE) or (len(path.parts) > 1 and path.parts[0] in DIRECTORIES) or (
+    return name in (*ROOT_FILES, *LOCAL_REFERENCES, PERSONAL_RECORDS, TRAINING_SLOTS, GAME_PREFERENCE) or (len(path.parts) > 1 and path.parts[0] in DIRECTORIES) or (
         len(path.parts) == 3 and path.parts[:2] in ((".runtime", "jobs"), (".runtime", "tuning"), (".runtime", "remotes"))
         and path.suffix in (".json", ".log")
     )
@@ -226,6 +227,10 @@ def verify_assets(expected, open_member):
 
 
 def verify_contracts(expected, open_member):
+    if TRAINING_SLOTS in expected:
+        slots = read_metadata(open_member, TRAINING_SLOTS).get("slots")
+        if type(slots) is not int or not 1 <= slots <= 4:
+            raise ValueError("Invalid local training slot count.")
     if GAME_PREFERENCE in expected:
         preference = read_metadata(open_member, GAME_PREFERENCE)
         if not GAME_REVISION.fullmatch(str(preference.get("revision", ""))):
@@ -244,9 +249,10 @@ def verify_contracts(expected, open_member):
         parts = PurePosixPath(name).parts
         if len(parts) == 3 and parts[:2] == (".runtime", "jobs") and name.endswith(".json"):
             job = read_metadata(open_member, name)
-            if job.get("pid") is not None or (job.get("name") is not None and f"{job['name']}.json" != parts[-1]):
+            if (job.get("pid") is not None or "dispatch" in job or "allocation" in job or
+                    (job.get("name") is not None and f"{job['name']}.json" != parts[-1])):
                 raise ValueError(f"Invalid scheduling state in {name}.")
-            if job.get("course") not in (None, "formal", "foundation", "refinement"):
+            if job.get("course") not in (None, "formal", "foundation", "refinement", "drill"):
                 raise ValueError(f"Invalid job course in {name}.")
             verify_contract({key: value for key, value in job.items() if key != "course"}, name, scenario)
         if parts[0] != "runs" or len(parts) < 3:
@@ -342,6 +348,8 @@ def export(root, package):
                 if name.startswith(".runtime/jobs/") and name.count("/") == 2 and name.endswith(".json"):
                     job = json.loads(path.read_text(encoding="utf-8"))
                     job["pid"] = None
+                    job.pop("dispatch", None)
+                    job.pop("allocation", None)
                     write_bytes(archive, manifest, name, json.dumps(job, ensure_ascii=False).encode("utf-8"))
                     continue
                 with path.open("rb") as source, archive.open(name, "w", force_zip64=True) as target:
@@ -458,6 +466,8 @@ def restore(package, target):
             for path in (staging / ".runtime" / "jobs").glob("*.json"):
                 job = json.loads(path.read_text(encoding="utf-8"))
                 job["pid"] = None
+                job.pop("dispatch", None)
+                job.pop("allocation", None)
                 path.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
             (staging / HOLD).parent.mkdir(exist_ok=True)
             (staging / HOLD).touch(exist_ok=False)

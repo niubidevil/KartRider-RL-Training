@@ -13,11 +13,11 @@ import { chooseModel, modelCard } from './selection-gallery.mjs';
 
 const form = get('training');
 const submit = form.querySelector('[type="submit"]');
-const active = new Set(['running', 'pausing', 'evaluating']);
+const active = new Set(['starting', 'running', 'pausing', 'evaluating']);
 const runsAutomatically = job => Boolean(job?.automatic || job?.fixedInterval || job?.checkpointRaces);
 const labels = {
-  queued: '待领取', running: '训练中', pausing: '等待封存', evaluating: '评估中',
-  complete: '已完成', paused: '已暂停', failed: '失败',
+  queued: '排队中', starting: '启动中', running: '训练中', pausing: '等待封存', evaluating: '评估中',
+  complete: '已完成', paused: '已暂停', failed: '失败', cancelled: '已取消',
 };
 let selectedTask;
 let selectedJob;
@@ -251,7 +251,7 @@ function showJob(job) {
   const legacyImport = job?.imported && job.recoverable && !job.hasPolicy;
   get('continue').textContent = legacyImport ? '从导入检查点继续' : '从最佳成绩接着练';
   get('continue').disabled = !localLaunchReady || (!job?.hasPolicy && !legacyImport) || job.versionReady === false ||
-    !['paused', 'failed', 'complete'].includes(job.status) || job.policyMode !== 'full';
+    job.slotOccupied || !['paused', 'failed', 'complete', 'cancelled'].includes(job.status) || job.policyMode !== 'full';
   get('resume-rate-card').hidden = Boolean(legacyImport);
   get('resume-rate').disabled = get('continue').disabled || Boolean(legacyImport);
   get('resume-hours-card').hidden = !job || Boolean(raceBudget || legacyImport);
@@ -418,6 +418,29 @@ export function initializeTraining() {
     }, 3500);
   }
   let workerBusy = false;
+  let scheduler;
+  const slotsForm = get('training-slots-form');
+  const slotsInput = get('training-slots');
+  const slotsSubmit = slotsForm.querySelector('button');
+  let changingSlots = false;
+  let editingSlots = false;
+  slotsInput.addEventListener('change', () => { editingSlots = true; });
+  slotsForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    changingSlots = true;
+    slotsSubmit.disabled = true;
+    const status = get('training-slots-status');
+    try {
+      const saved = await post('/api/training/slots', { slots: Number(slotsInput.value) });
+      status.textContent = '已保存 · 最多同时运行 ' + saved.slots + ' 项';
+      editingSlots = false;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      changingSlots = false;
+      await refresh();
+    }
+  });
   const updateLaunchSummary = () => {
     const byRace = get('budget-unit').value === 'races';
     get('edit-training-budget').setAttribute('aria-controls', byRace ? 'race-target' : 'hour-target');
@@ -462,10 +485,11 @@ export function initializeTraining() {
     const issue = !model && !modelName.value.trim() ? { field: modelName, message: '填写模型名称' } : launchFieldIssue(form, readSettings, custom);
     const hint = failures >= 2 ? '等待本机服务重新连接' : readiness?.ready === false ? '缺少训练条件 · ' + readiness.missing.join('、')
       : !readiness?.ready ? '正在检测本机训练环境' : blocked ? '请先在设置中启用迁移后的调度'
-      : workerBusy ? '本机正在训练，可在当前任务中查看进度' : !selectionReady() ? '请先选择可训练的地图和车型'
+      : !selectionReady() ? '请先选择可训练的地图和车型'
       : issue ? issue.message : member && !launchSource ? '请沿用封存的驾驶协议，或选择新建模型' : !member && legacyImport ? '请从历史任务恢复导入的检查点' : '';
     submit.disabled = submitting || Boolean(hint);
-    if (get('launch-hint').textContent !== hint) get('launch-hint').textContent = hint;
+    const notice = hint || (scheduler?.occupied >= scheduler?.slots ? '训练槽已满，派发后将排队。' : '');
+    if (get('launch-hint').textContent !== notice) get('launch-hint').textContent = notice;
     get('launch-repair').hidden = readiness?.ready !== false;
     if (invalidField && invalidField !== issue?.field) {
       invalidField.removeAttribute('aria-invalid');
@@ -553,17 +577,17 @@ export function initializeTraining() {
     }, { once: true });
     void refresh();
   };
-  const pauseFromList = async name => {
+  const taskAction = async (name, action) => {
     const message = get(page === 'training-current' ? 'current-action-status' : 'monitor-action-status');
     try {
-      await post('/api/training/' + encodeURIComponent(name) + '/pause', {});
-      message.textContent = '等待封存，完成当前学习批次后停止。';
+      await post('/api/training/' + encodeURIComponent(name) + '/' + action, {});
+      message.textContent = action === 'cancel' ? '已取消排队。' : '等待封存，完成当前学习批次后停止。';
     } catch (error) {
       message.textContent = error.message;
     }
     await refresh();
   };
-  const desk = initializeTrainingDesk(selectJob, pauseFromList, refresh);
+  const desk = initializeTrainingDesk(selectJob, taskAction, refresh);
   addEventListener('ppkdc-page', () => { if (get('task-inspector').open) get('task-inspector').close(); });
   addEventListener('ppkdc-history-analysis', ({ detail }) => desk.analyze(detail));
   addEventListener('ppkdc-history-job', ({ detail }) => {
@@ -579,7 +603,7 @@ export function initializeTraining() {
     }
     try {
       const { readiness: environment, jobs, driverUpdates, models: availableModels, archiveRuns, workers, host,
-        migrationHeld, remoteEnabled, trackStats, bestRaces, recordRevision } =
+        migrationHeld, remoteEnabled, trackStats, bestRaces, recordRevision, scheduler: dispatchState } =
         await (await request('/api/status?' + query, { signal: AbortSignal.timeout(12000) })).json();
       if (version !== refreshVersion) return;
       readiness = environment;
@@ -631,7 +655,10 @@ export function initializeTraining() {
       }
       workerBusy = showTasks(jobs, workers ?? [], remoteEnabled, archiveRuns?.find(job => job.name === selectedId));
       dispatchEvent(new CustomEvent('ppkdc-archive-status', { detail: { models, jobs, recordRevision } }));
-      desk.render(jobs, archiveRuns ?? [], models, driverUpdates);
+      scheduler = dispatchState;
+      if (scheduler && !editingSlots) slotsInput.value = String(scheduler.slots);
+      slotsSubmit.disabled = changingSlots || !scheduler || migrationHeld;
+      desk.render(jobs, archiveRuns ?? [], models, driverUpdates, scheduler);
       get('migration-hold').hidden = !migrationHeld;
       blocked = migrationHeld;
       showConnection();

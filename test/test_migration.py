@@ -6,7 +6,7 @@ import unittest
 import warnings
 from zipfile import ZipFile
 
-from tools.migrate import DOWNLOAD_LIST, HOLD, PERSONAL_RECORDS, ROOT, export, inspect, restore, verify_extracted
+from tools.migrate import DOWNLOAD_LIST, HOLD, PERSONAL_RECORDS, ROOT, TRAINING_SLOTS, export, inspect, restore, verify_extracted
 
 
 class MigrationTests(unittest.TestCase):
@@ -96,6 +96,23 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly one migration manifest"):
             restore(self.invalid_package, self.target)
         self.assertFalse(self.target.exists())
+
+    def test_training_queue_keeps_order_and_slot_limit_but_drops_host_reservations(self):
+        slots = self.source / TRAINING_SLOTS
+        slots.write_text('{"slots":4}', encoding="utf-8")
+        queued = self.state | {"name": "example", "queued": True, "queueOrder": 8,
+                               "pendingResume": {"steps": 512}, "course": "drill"}
+        (self.source / self.job).write_text(json.dumps(queued | {"dispatch": {"id": "previous"},
+                                                                "allocation": {"cpuSlots": [0]}}), encoding="utf-8")
+        queued_package = self.directory / "queued.zip"
+        export(self.source, queued_package)
+        restore(queued_package, self.target)
+        self.assertTrue((self.target / HOLD).is_file())
+        self.assertEqual(json.loads((self.target / TRAINING_SLOTS).read_text(encoding="utf-8")), {"slots": 4})
+        self.assertEqual(json.loads((self.target / self.job).read_text(encoding="utf-8")), queued | {"pid": None})
+        slots.write_text('{"slots":5}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Invalid local training slot count"):
+            export(self.source, self.invalid_package)
 
     def test_format_two_can_still_be_extracted_and_restored(self):
         with ZipFile(self.package) as original, ZipFile(self.invalid_package, "w") as legacy:

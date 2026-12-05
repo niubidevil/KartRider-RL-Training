@@ -4,8 +4,8 @@ import { paintKart } from './resource-gallery.mjs';
 import { summarizeEpisodes, courseTitle } from './workbench.mjs';
 import { schema } from '../web-sim/training-settings.mjs';
 
-export const stateLabel = { queued: '排队中', running: '训练中', pausing: '等待封存', evaluating: '评估中',
-  paused: '已暂停', complete: '已完成', failed: '失败', imported: '已导入', ended: '已结束' };
+export const stateLabel = { queued: '排队中', starting: '启动中', running: '训练中', pausing: '等待封存', evaluating: '评估中',
+  paused: '已暂停', complete: '已完成', failed: '失败', cancelled: '已取消', imported: '已导入', ended: '已结束' };
 export const element = (tag, text = '', className = '') => Object.assign(document.createElement(tag), { textContent: text, className });
 export const action = (title, run) => Object.assign(element('button', title), { type: 'button', onclick: run });
 const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
@@ -212,7 +212,7 @@ function progressOf(job) {
   return [job.automatic ? job.segmentProgress ?? 0 : job.progress ?? 0, job.steps, '步'];
 }
 
-export function currentCard(job, all, { analyze, lineage, inspect, pause, canPause }) {
+export function currentCard(job, all, { analyze, lineage, inspect, taskAction, canPause }) {
   const article = element('article', '', 'job-card task-card');
   article.dataset.job = job.name;
   const top = element('header', '', 'task-card-head');
@@ -230,6 +230,9 @@ export function currentCard(job, all, { analyze, lineage, inspect, pause, canPau
   const meta = element('div', '', 'task-meta');
   meta.append(element('span', job.workerId || job.worker || (job.remote ? '远程训练机' : '本机')),
     element('span', '第 ' + shown(job.monitor?.stage) + ' 步'), element('span', '训练 ' + hours(elapsed(job)) + (job.trainingSeconds ? ' / ' + hours(job.trainingSeconds) : '')));
+  if (job.slotOccupied && job.allocation) {
+    meta.append(element('span', job.allocation.cpuSlots.length + ' 逻辑核 · ' + (job.device === 'cuda' ? 'CUDA' : 'CPU')));
+  }
   if (pct != null) {
     const meter = element('progress');
     meter.max = 100; meter.value = pct;
@@ -244,12 +247,16 @@ export function currentCard(job, all, { analyze, lineage, inspect, pause, canPau
     : job.automatic && job.targetRaces || job.checkpointRaces ? '本段还剩 ' + Math.max(0, target - current) + ' 局封存'
     : job.trainingSeconds ? '到时完成当前学习批次并封存' : job.targetRaces ? '下一次封存 · 完成当前学习批次'
     : job.fixedInterval ? '本段还剩 ' + Math.max(0, target - current) + ' 步封存' : '训练结束或停止时封存';
-  identity.append(meta, element('small', nextSeal));
+  identity.append(meta, element('small', job.queuePosition ? '队列第 ' + job.queuePosition + ' 项 · ' + job.queueWait : nextSeal));
   const controls = element('div', '', 'actions task-controls');
   controls.append(action('成绩分析', () => analyze(job.name)));
-  if (canPause(job)) {
-    const stop = action('封存后停止', async () => { stop.disabled = true; try { await pause(job.name); } finally { stop.disabled = false; } });
-    stop.title = '在下次封存后停止，可从历史任务继续';
+  const queued = job.status === 'queued' && !job.remote;
+  if (queued || canPause(job)) {
+    const stop = action(queued ? '取消排队' : '封存后停止', async () => {
+      stop.disabled = true;
+      try { await taskAction(job.name, queued ? 'cancel' : 'pause'); } finally { stop.disabled = false; }
+    });
+    if (!queued) stop.title = '在下次封存后停止，可从历史任务继续';
     controls.append(stop);
   }
   top.append(art, identity, controls);
@@ -332,6 +339,7 @@ export function historyTable(list, rows, actions) {
     menu.append(action('成绩分析', () => actions.analyze(job.name)), action('继承链', () => actions.lineage(job.name)), ...modelDownloads(job));
     if (job.liveGeneration && job.versionReady !== false) menu.append(action('实机跑（3D）', () => actions.live(job)));
     if (job.status) menu.append(action('查看任务详情', () => actions.inspect(job)));
+    if (job.groupBlocking) menu.append(action('跳过该种子', () => actions.taskAction(job.name, 'cancel')));
     menu.append(action('单局记录', () => actions.records(job.name)));
     details.append(summary, menu);
     details.addEventListener('keydown', event => {

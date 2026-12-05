@@ -57,7 +57,10 @@ const trackIndex = archiveIndex.rho.find(entry => entry.name === archive);
 const trackFile = join(mirror, 'p3553', archive);
 const stateDir = process.env.PPKDC_STATE_DIR ?? join(root, '.runtime', 'jobs');
 const personalFile = join(stateDir, 'preferences', 'personal-times.json');
-const jobs = trainingJobs(root, python, stateDir, runs);
+const jobs = trainingJobs(root, python, stateDir, runs, {
+  canAdvance: () => !exporting && !managingAssets && !held() && !removingModels && environment?.readiness.ready,
+  cudaReady: () => environment?.compute.cuda,
+});
 const records = raceRecords(runs, join(runs, '_imported-records'), {
   owner: jobs.owner, legacy: jobs.legacy, backup: join(stateDir, 'legacy-game-records'),
 });
@@ -561,7 +564,7 @@ const app = await createServer({
               ranked.map(row => ({ ...row, timeMs: row.durationMs, stage: row.modelId ? 'evaluation' : row.stage })));
             const models = jobs.catalog(localJobs).map(model => ({ id: model.id, label: model.label,
               exportRun: model.members.find(item => item.recoverable)?.name,
-              active: model.members.some(item => ['queued', 'running', 'pausing', 'evaluating'].includes(item.status)),
+              active: model.members.some(item => item.queued || item.slotOccupied),
               selections: model.members.map(item => ({ name: item.name, track: item.track, kart: item.kart,
                 gameRevision: item.gameRevision, trackHash: item.trackHash, kartHash: item.kartHash, laps: item.laps,
                 raceMode: item.raceMode, liveGeneration: item.liveGeneration ?? null, status: item.status, settings: item.settings,
@@ -593,7 +596,8 @@ const app = await createServer({
               runs: saved.map(run => ({ ...run, qualification: paired.decisions.get(run.name) })),
               champion: rankedChampion(saved, paired), champions: championsByProtocol(saved, paired),
               workers: fleet.configured ? fleet.workers() : [], remoteEnabled: fleet.configured,
-              migrationHeld: held(), driverUpdates: drivers.status(models.flatMap(model => model.selections)),
+              migrationHeld: held(), scheduler: jobs.scheduler(localJobs),
+              driverUpdates: drivers.status(models.flatMap(model => model.selections)),
               readiness: environment?.readiness ?? { ready: null, missing: [], checkedAt: null },
               host: { cpus: availableParallelism(), freeBytes: freemem(), memoryBytes: totalmem(), compute: environment?.compute },
             });
@@ -619,7 +623,7 @@ const app = await createServer({
             response.setHeader('Content-Disposition', 'attachment; filename=' + download[1]);
             return await sendFile(response, join(migrations, download[1]), 'application/zip');
           }
-          const training = /^\/api\/training\/([a-z0-9][a-z0-9_-]{0,100})\/(pause|resume)$/i.exec(path);
+          const training = /^\/api\/training\/([a-z0-9][a-z0-9_-]{0,100})\/(pause|resume|cancel)$/i.exec(path);
           if (request.method === 'POST') {
             const origin = request.headers.origin;
             if (origin && !['http://127.0.0.1:' + port, 'http://localhost:' + port].includes(origin)) {
@@ -663,7 +667,7 @@ const app = await createServer({
             const asset = /^\/api\/resources\/(tracks|vehicles)\/(enable|disable|import)$/.exec(path);
             if (asset || path === '/api/resources/container' || path === '/api/resources/native-assets') {
               if (managingAssets || exporting || diagnosticRuns.size ||
-                  jobs.list().some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
+                  jobs.list().some(job => job.slotOccupied)) {
                 return reply(response, 409, { error: '请暂停训练并等待当前资源或迁移操作完成。' });
               }
               managingAssets = true;
@@ -779,6 +783,10 @@ const app = await createServer({
               return reply(response, 200, await savePersonal(track, payload.ms));
             }
             const derive = /^\/api\/training\/([a-z0-9][a-z0-9_-]{0,100})\/derive$/i.exec(path);
+            if (path === '/api/training/slots') {
+              if (exporting || held()) return reply(response, 409, { error: '本机调度暂不可修改。' });
+              return reply(response, 200, jobs.setSlots(payload.slots));
+            }
             if (exporting && (path === '/api/training' || training || derive || path === '/api/migration/activate')) {
               return reply(response, 409, { error: '正在建立迁移快照。' });
             }
@@ -803,6 +811,7 @@ const app = await createServer({
             if (derive || training?.[2] === 'resume' || (path === '/api/training' && !payload.workerId)) {
               const { readiness } = await checkEnvironment();
               if (!readiness.ready) return reply(response, 409, { error: '训练环境待修复 · ' + readiness.missing.join('、') + '。请在设置中复检。' });
+              if (exporting || held() || removingModels) return reply(response, 409, { error: '请等待模型清理或迁移完成。' });
             }
             if (derive) {
               if (managingAssets) return reply(response, 409, { error: '正在准备训练资源。' });
@@ -813,7 +822,7 @@ const app = await createServer({
               if (training?.[2] === 'resume' && drivers.uses(training[1])) {
                 return reply(response, 409, { error: '请等待该模型的浏览器司机更新完成。' });
               }
-              if (managingAssets) return reply(response, 409, { error: '正在准备训练资源。' });
+              if (managingAssets && training?.[2] !== 'cancel') return reply(response, 409, { error: '正在准备训练资源。' });
               if (!training && payload.device === 'cuda' && (payload.workerId || !environment.compute.cuda)) {
                 throw new TypeError('当前训练电脑的 PyTorch 无可用 CUDA。');
               }
@@ -837,7 +846,8 @@ const app = await createServer({
             }
             if (path === '/api/migration/export') {
               if (drivers.running) return reply(response, 409, { error: '请等待浏览器司机更新完成再导出。' });
-              if (exporting || managingAssets || [...jobs.list(), ...remoteJobs()].some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
+              if (exporting || managingAssets || jobs.list().some(job => job.slotOccupied) ||
+                remoteJobs().some(job => ['running', 'pausing', 'evaluating'].includes(job.status))) {
                 return reply(response, 409, { error: '导出前请暂停训练。' });
               }
               exporting = true;
