@@ -6,7 +6,7 @@ Train a kart driver on your own computer, watch it take a corner in 3D, and comp
 
 ## Quick start on Windows x64
 
-Use PowerShell and a browser. The first setup needs internet access to fetch KartSim, the project-local Node.js runtime, a 64-bit Python 3.12 training environment, and the assets you select. The default training setup uses the CPU. The repository contains the training software, setup scripts, and download manifest. Game assets are obtained separately. [Download manifest](./tools/downloads.json) · [Third-party notices](./THIRD_PARTY_NOTICES.md)
+The first setup needs internet access to fetch KartSim, the project-local Node.js runtime, a 64-bit Python 3.12 training environment, and the assets you select. The default training setup uses the CPU. [Download manifest](./tools/downloads.json) · [Third-party notices](./THIRD_PARTY_NOTICES.md)
 
 Clone the repository with Git, or download the source ZIP and open PowerShell in the extracted directory.
 
@@ -15,16 +15,9 @@ git clone https://github.com/niubidevil/KartRider-RL-Training.git
 cd KartRider-RL-Training
 ```
 
-From the project root, install the portable runtime and start the setup service.
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\prepare-portable-node.ps1
-.\tools\start-dashboard.cmd setup
-```
-
-1. Open the local setup page. Select **准备网页与默认赛道** to prepare the web simulator and default track. When it finishes, select **准备 Python 训练依赖** to install the training environment. [Setup page on port 8792](http://127.0.0.1:8792/)
-2. For the full game asset set, select **下载并校验完整赛道资源**. The full p3553 download is about 4.7 GB. [Setup and migration details, in Chinese](./Docs/迁移下载清单.md)
-3. Select **复检** to check the installation, then **启动训练台** to start the dashboard. On later visits, run `.\tools\start-dashboard.cmd` from the project directory. [Training dashboard on port 8790](http://127.0.0.1:8790/web/)
+1. Double-click `start.cmd` in the project root. It installs the project-local Node.js runtime if needed and opens the setup page or dashboard in your browser.
+2. On the setup page, choose **一键配置环境** (Configure environment). It fills in missing dependencies and rechecks them when done. When ready, select **启动训练台** (Start dashboard) and open the dashboard link. [Setup page on port 8792](http://127.0.0.1:8792/)
+3. Double-click `start.cmd` again on later visits. The dashboard also offers **设置 → 环境检测 → 一键配置环境** (Settings → Environment check → Configure environment). The full 4.7 GB asset set is optional and can be downloaded separately. [Training dashboard on port 8790](http://127.0.0.1:8790/web/)
 
 The project hosts the pinned p3553 game assets as ZIPs in a GitHub Release. The dashboard can fetch just the containers needed for a track or kart and checks their SHA-256. For offline asset installation, extract the release ZIPs into `.runtime/KartSim-main/mirror/p3553/`. The game assets remain the property of their respective rights holders. [Game asset release](https://github.com/niubidevil/KartRider-RL-Training/releases/tag/p3553-51cf8d8b)
 
@@ -46,7 +39,7 @@ Manual jobs save and stop when their race or time budget is complete. In **固�
 | 数据 · Data | Browse a model’s training history and the ten fastest recorded finishes per ruleset. Open a replay or trace a finish back to its training job. |
 | 资源管理 · Resources | Browse tracks by theme and karts by generation. Search by name or ID, check installation status, and import and validate custom tracks or vehicles. |
 | 实机回放 · 3D replay | Replay saved race inputs, or choose a model, track, and kart to watch the model drive live. |
-| 设置 · Settings | Check the local training environment, export a workspace migration package, or verify and restore one to a separate directory. |
+| 设置 · Settings | Configure or check the local training environment, export a migration package, or restore a verified package to a separate directory. |
 
 ## How training and scoring work
 

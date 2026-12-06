@@ -94,15 +94,28 @@ export function initializeTools() {
 
   const diagnostics = get('detect-live').closest('details');
   let focusFailure = false;
+  const configure = get('configure-environment');
+  const configurationMessage = get('configuration-status');
+  let configuring = false, probing = false, configurationPoll;
+  function updateEnvironmentButtons() {
+    configure.disabled = configuring || probing;
+    get('doctor').disabled = configuring || probing;
+  }
+  function setConfiguring(value) {
+    configuring = value;
+    updateEnvironmentButtons();
+  }
   function stopDetection() { clearInterval(livePolling); livePolling = undefined; }
   diagnostics.addEventListener('toggle', () => { if (!diagnostics.open) stopDetection(); });
   addEventListener('ppkdc-page', ({ detail }) => {
     if (detail !== 'settings') stopDetection();
+    else if (!configuring) void monitorConfiguration();
     focusFailure = detail === 'settings' && location.hash === '#environment-heading';
     if (focusFailure && !get('doctor').disabled) get('doctor').click();
   });
-  get('doctor').addEventListener('click', async () => {
-    get('doctor').disabled = true;
+  async function checkEnvironment() {
+    probing = true;
+    updateEnvironmentButtons();
     get('environment-status').textContent = '正在运行本机环境自检。';
     try {
       const first = showChecks(await (await request('/api/environment')).json());
@@ -111,13 +124,54 @@ export function initializeTools() {
         first?.scrollIntoView({ block: 'nearest' });
       }
       dispatchEvent(new Event('ppkdc-environment'));
+      return true;
     } catch (error) {
       get('environment-status').textContent = error.message;
+      return false;
     } finally {
       focusFailure = false;
-      get('doctor').disabled = false;
+      probing = false;
+      updateEnvironmentButtons();
     }
-  });
+  }
+  get('doctor').addEventListener('click', checkEnvironment);
+  async function monitorConfiguration() {
+    clearTimeout(configurationPoll);
+    try {
+      const { repair } = await (await request('/api/environment/configure')).json();
+      if (!repair) { setConfiguring(false); return; }
+      const output = get('configuration-output');
+      output.hidden = false;
+      get('configuration-log').textContent = repair.log;
+      if (repair.running) {
+        setConfiguring(true);
+        output.open = true;
+        configurationMessage.textContent = '正在配置环境，可以离开此页，操作会在本机继续。';
+        configurationPoll = setTimeout(monitorConfiguration, 1000);
+      } else {
+        const rechecked = configuring ? await checkEnvironment() : null;
+        setConfiguring(false);
+        if (repair.exitCode !== 0) output.open = true;
+        configurationMessage.textContent = repair.exitCode === 0
+          ? '训练环境已就绪。' + (rechecked === false ? '页面复检未响应，可点击「重新检测」。' : '')
+          : '环境未配置完成，请查看日志后重试。';
+      }
+    } catch (error) {
+      if (configuring) configurationMessage.textContent = error.message;
+      setConfiguring(false);
+    }
+  }
+  configure.onclick = async () => {
+    setConfiguring(true);
+    configurationMessage.textContent = '正在检查需要配置的项目。';
+    try {
+      await post('/api/environment/configure', {});
+      await monitorConfiguration();
+    } catch (error) {
+      configurationMessage.textContent = error.message;
+      setConfiguring(false);
+    }
+  };
   get('copy-setup-command').onclick = async () => {
     const command = get('setup-command');
     try {

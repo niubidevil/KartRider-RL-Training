@@ -17,10 +17,12 @@ import { bestOfficial, taskMonitor } from './task-monitor.mjs';
 import { recordFrameMs } from './recording-format.mjs';
 import { championsByProtocol, pairedRanking, rankedChampion, slowerSections, summarizeRaces } from './qualification.mjs';
 import { inspectEnvironment } from './doctor.mjs';
+import { configureTrainingPython, createEnvironmentSetup, projectPython } from './environment-setup.mjs';
+import { launcherIdentity } from './launcher-identity.mjs';
 import { createTuner } from './tuning.mjs';
 import { trainingFleet } from './fleet.mjs';
 import { defaultSelection, raceCatalog, requireTrack, sameSelection, selectionOf, trackById, vehicleAvailability, vehicleById } from './race-catalog.mjs';
-import { hashValue, resourceFile, trackIdentity, vehicleIdentity } from './resource-state.mjs';
+import { hashValue, registry, resourceFile, trackIdentity, vehicleIdentity } from './resource-state.mjs';
 import { buildStandings } from './race-standings.mjs';
 import { register as registerTypescript } from '../.runtime/KartSim-main/client/node_modules/tsx/dist/esm/api/index.mjs';
 import { prepareTrackRuntime } from './prepare-track-runtime.mjs';
@@ -48,8 +50,10 @@ const nativeStyles = /href="(\/assets\/[^"/]+\.css)"/.exec(sourceIndex)?.[1];
 process.env.PPKDC_GAME_ROOT = gameRoot;
 process.env.PPKDC_GAME_REVISION = gameRevision;
 const runs = process.env.PPKDC_RUNS_DIR ?? join(root, 'runs');
-const python = process.env.PPKDC_PYTHON ?? join(root, '.runtime', 'python', 'Scripts', 'python.exe');
+const python = process.env.PPKDC_PYTHON ?? projectPython(root);
 const port = Number(process.env.PPKDC_PORT ?? '8790');
+const identity = launcherIdentity(root, 'dashboard');
+const environmentSetup = createEnvironmentSetup(root);
 const archive = 'track_village_R01.rho';
 const runtimeDist = join(root, 'web-sim', 'node_modules', 'onnxruntime-web', 'dist');
 const archiveIndex = JSON.parse(inflateSync(await readFile(join(mirror, '__p3553', 'archive-index'))));
@@ -620,6 +624,10 @@ const app = await createServer({
             return reply(response, 200, { ...report, checks: [...report.checks,
               { name: 'LLM 调参', ready: null, detail: '该功能尚未开发完毕。' }] });
           }
+          if (request.method === 'GET' && path === '/api/launcher') return reply(response, 200, identity);
+          if (request.method === 'GET' && path === '/api/environment/configure') {
+            return reply(response, 200, { repair: environmentSetup.status });
+          }
           if (request.method === 'GET' && path === '/api/tuning') return reply(response, 200, tuner.status());
           if (request.method === 'GET' && path === '/api/live/client') {
             try {
@@ -641,6 +649,42 @@ const app = await createServer({
             const origin = request.headers.origin;
             if (origin && !['http://127.0.0.1:' + port, 'http://localhost:' + port].includes(origin)) {
               return reply(response, 403, { error: '请从本机训练台发起训练。' });
+            }
+            if (path === '/api/environment/configure') {
+              if (!origin || origin !== 'http://' + request.headers.host) {
+                return reply(response, 403, { error: '请从本机训练台配置环境。' });
+              }
+              if (request.headers['content-type'] !== 'application/json') {
+                return reply(response, 415, { error: '需要 JSON 请求。' });
+              }
+              if (environmentSetup.status?.running || managingAssets || exporting || diagnosticRuns.size || drivers.running ||
+                jobs.list().some(job => job.slotOccupied)) {
+                return reply(response, 409, { error: '请先暂停本机训练，或等待当前资源、重测和迁移操作结束。' });
+              }
+              const work = environmentSetup.start(async context => {
+                const report = await checkEnvironment(true);
+                if (report.readiness.ready) return context.log('训练环境已就绪，无需安装。');
+                try {
+                  if (report.readiness.missing.includes('多图车训练资源')) {
+                    const { tracks, vehicles } = raceCatalog();
+                    for (const [type, choices, id] of [['tracks', tracks, defaultSelection.track], ['vehicles', vehicles, defaultSelection.kart]]) {
+                      if (choices.some(row => !row.reason) || registry().blocked[type].includes(id)) continue;
+                      context.log('正在校验并补齐默认' + (type === 'tracks' ? '赛道。' : '车型。'));
+                      await resources.enableResource(type, id);
+                    }
+                  }
+                  await configureTrainingPython(root, python, report, context);
+                } finally {
+                  environmentRevision++;
+                  environment = undefined;
+                  await checkEnvironment(true);
+                }
+                if (!environment.readiness.ready) throw new Error('仍有项目未就绪 · ' + environment.readiness.missing.join('、'));
+                context.log('训练环境已就绪。');
+              });
+              managingAssets = true;
+              void work.finally(() => { managingAssets = false; });
+              return reply(response, 202, { started: true });
             }
             if (path === '/api/migration/preview' || path === '/api/migration/restore') {
               if (request.headers['content-type'] !== 'application/zip') throw new TypeError('请选择 ZIP 迁移包。');

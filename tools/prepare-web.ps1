@@ -36,6 +36,8 @@ $manifest = Join-Path $mirror $plan.p3553.manifest
 $index = Join-Path $mirror $plan.p3553.index
 $prepared = (Test-Path -LiteralPath $marker -PathType Leaf) -and
     ((Get-Content -LiteralPath $marker -Raw -Encoding ASCII).Trim() -in @($plan.kartsim.commit, $plan.kartsim.referenceSha256)) -and
+    (Test-Path -LiteralPath (Join-Path $snapshot 'client/index.html') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $snapshot 'client/src/generated/vehicle.js') -PathType Leaf) -and
     (Check-Hash $manifest $plan.p3553.manifestSha256) -and
     (Check-Hash $index $plan.p3553.indexSha256)
 
@@ -100,11 +102,16 @@ foreach ($dependency in $plan.npm) {
     if (!(Check-Hash (Join-Path $package 'package-lock.json') $dependency.lockSha256)) {
         throw "npm 锁文件 SHA-256 不符 $($dependency.project)"
     }
-    if (!(Test-Path -LiteralPath (Join-Path $package $dependency.probe) -PathType Leaf)) {
+    $probes = @($dependency.probe)
+    if ($dependency.project -eq "$($plan.kartsim.target)/client") {
+        $probes += 'node_modules/vite/dist/node/index.js', 'node_modules/tsx/dist/esm/api/index.mjs'
+    }
+    $missing = { $probes | Where-Object { !(Test-Path -LiteralPath (Join-Path $package $_) -PathType Leaf) } }
+    if (& $missing) {
         if ($Offline) { throw "缺少 npm 依赖 $($dependency.project)，请联网安装。" }
         if (!(Test-Path -LiteralPath $npm -PathType Leaf)) { throw '当前 Node.js 缺少 npm，请准备项目内 Node.js。' }
         & $node $npm --prefix $package ci --ignore-scripts --no-audit --no-fund --cache (Join-Path $runtime 'npm-cache')
-        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $package $dependency.probe))) {
+        if ($LASTEXITCODE -ne 0 -or (& $missing)) {
             throw "npm 依赖准备失败 $($dependency.project)"
         }
     }

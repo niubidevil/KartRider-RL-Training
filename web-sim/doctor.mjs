@@ -75,7 +75,7 @@ export async function inspectEnvironment(root, python, port) {
   const checks = [
     row('Node.js', Number(process.versions.node.split('.')[0]) >= 24, process.version),
     row('控制台端口', true, '127.0.0.1:' + port + ' 已响应'),
-    row('KartSim 游戏端', existsSync(join(client, 'src', 'generated', 'vehicle.js')),
+    row('KartSim 游戏端', existsSync(join(client, 'src', 'generated', 'vehicle.js')) && existsSync(join(client, 'index.html')),
       gameRevision, 'tools/prepare-web.ps1'),
     row('多图车训练资源', readyTracks > 0 && readyVehicles > 0,
       `${readyTracks}/${tracks.length} 张赛道 · ${readyVehicles}/${vehicles.length} 款车可选 · ${missingTracks} 项缺少本地容器`,
@@ -84,7 +84,9 @@ export async function inspectEnvironment(root, python, port) {
       ? `原版页面联调用 · ${original.ready}/${original.total} 个文件大小匹配。`
       : '原版页面联调用 · 无法读取 p3553 清单。', 'node tools/check-kartsim-assets.mjs'),
     row('仿真与推理依赖',
+      existsSync(join(client, 'node_modules', 'vite', 'dist', 'node', 'index.js')) &&
       existsSync(join(client, 'node_modules', 'tsx', 'dist', 'loader.mjs')) &&
+      existsSync(join(client, 'node_modules', 'tsx', 'dist', 'esm', 'api', 'index.mjs')) &&
       existsSync(join(root, 'web-sim', 'node_modules', 'onnxruntime-web', 'package.json')),
       'KartSim 固定步进与 ONNX Runtime Web', 'tools/prepare-web.ps1'),
     training, storage, localGame,

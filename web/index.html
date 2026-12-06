@@ -281,6 +281,10 @@
         <section class="panel" aria-labelledby="environment-heading">
           <div class="section-heading"><h2 id="environment-heading" tabindex="-1">环境检测</h2><button id="doctor">重新检测</button></div>
           <p class="muted" id="environment-status" role="status">检查本机资源与训练依赖。</p>
+          <button type="button" id="configure-environment" class="primary">一键配置环境</button>
+          <small class="muted">只补齐缺项，必要时联网下载默认资源或项目内 CPU 训练依赖。</small>
+          <p class="muted" id="configuration-status" role="status"></p>
+          <details id="configuration-output" hidden><summary>配置日志</summary><pre class="plain" id="configuration-log"></pre></details>
           <div id="environment-checks">
             <ul id="environment-failures" aria-label="需要修复的项目" hidden></ul>
             <div id="environment-repair" hidden>

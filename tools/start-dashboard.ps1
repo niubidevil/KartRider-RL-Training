@@ -1,8 +1,11 @@
-﻿param([switch]$Setup)
+﻿param([switch]$Setup, [switch]$OpenBrowser)
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $portable = Join-Path $project '.runtime\node'
+if ($OpenBrowser -and !(Test-Path -LiteralPath (Join-Path $portable 'node.exe') -PathType Leaf)) {
+    & (Join-Path $PSScriptRoot 'prepare-portable-node.ps1')
+}
 if (Test-Path -LiteralPath (Join-Path $portable 'node.exe') -PathType Leaf) {
     $env:PATH = $portable + [IO.Path]::PathSeparator + $env:PATH
 }
@@ -52,13 +55,22 @@ if (!$node) {
     return
 }
 
-$vite = Join-Path $project '.runtime\KartSim-main\client\node_modules\vite\dist\node\index.js'
-$ort = Join-Path $project 'web-sim\node_modules\onnxruntime-web\package.json'
-$simulatorReady = (Test-Path -LiteralPath $vite -PathType Leaf) -and (Test-Path -LiteralPath $ort -PathType Leaf)
+$simulatorFiles = @(
+    '.runtime\KartSim-main\client\node_modules\vite\dist\node\index.js'
+    '.runtime\KartSim-main\client\node_modules\tsx\dist\esm\api\index.mjs'
+    '.runtime\KartSim-main\client\src\generated\vehicle.js'
+    '.runtime\KartSim-main\client\index.html'
+    '.runtime\KartSim-main\mirror\__p3553\archive-index'
+    '.runtime\KartSim-main\mirror\__p3553\resources'
+    'web-sim\node_modules\onnxruntime-web\package.json'
+)
+$simulatorReady = !($simulatorFiles | Where-Object { !(Test-Path -LiteralPath (Join-Path $project $_) -PathType Leaf) })
 $entry = if ($Setup -or !$simulatorReady) { 'web-sim/bootstrap.mjs' } else { 'web-sim/server.mjs' }
 Push-Location -LiteralPath $project
 try {
-    & $node.Source $entry
+    if ($OpenBrowser) { & $node.Source 'web-sim/launch-dashboard.mjs' $entry }
+    else { & $node.Source $entry }
+    exit $LASTEXITCODE
 } finally {
     Pop-Location
 }

@@ -42,6 +42,13 @@ try {
   assert.equal(await page.locator('#main-navigation').isVisible(), false);
   await page.locator('#menu-toggle').press('Enter');
   await page.locator('[data-nav=settings]').press('Enter');
+  const wrongOrigin = await page.request.post(url(port) + '/api/environment/configure', { data: {},
+    headers: { Origin: 'http://example.test' } });
+  assert.equal(wrongOrigin.status(), 403);
+  const configuration = page.locator('#configure-environment');
+  await configuration.press('Enter');
+  await page.locator('#configuration-status').filter({ hasText: '训练环境已就绪' }).waitFor({ timeout: 60000 });
+  assert.match(await page.locator('#configuration-log').textContent(), /无需安装/);
   assert.equal(await page.locator('#preview').isDisabled(), true);
   assert.equal(await page.locator('#restore').isDisabled(), true);
   assert.equal(await page.locator('#detect-live').isVisible(), false);
@@ -214,6 +221,7 @@ try {
   assert.match(await problem.innerText(), /Python 与 PPO/);
   await viewport(problem.locator('strong'));
   await viewport(page.locator('#doctor'));
+  await viewport(page.locator('#configure-environment'));
   await viewport(page.locator('#copy-setup-command'));
   await page.locator('#copy-setup-command').press('Enter');
   await page.locator('#setup-copy-status').filter({ hasText:/复制/ }).waitFor();
@@ -223,6 +231,10 @@ try {
   await page.locator('#doctor').press('Enter');
   await checkedAgain;
   await page.locator('#doctor:enabled').waitFor();
+  await configuration.press('Enter');
+  await page.locator('#configuration-status').filter({ hasText: '环境未配置完成' }).waitFor({ timeout: 60000 });
+  assert.match(await page.locator('#configuration-log').innerText(), /自定义 Python/);
+  assert.equal(await configuration.isEnabled(), true);
   assert.match(await problem.innerText(), /Python 与 PPO/);
   assert.equal(await problem.getByRole('button', { name:'复制准备命令' }).count(), 1);
   await page.goto(url(port + 1) + '/web/#data');
@@ -257,10 +269,13 @@ try {
   await page.waitForFunction(() => document.activeElement.dataset.action === 'play');
   await start('web-sim/bootstrap.mjs', port + 1, { ...missing, PPKDC_SETUP_PORT: String(port + 2) });
   await page.goto(url(port + 2));
-  await page.locator('[data-action=python].primary').waitFor();
+  await page.locator('[data-action=all].primary').waitFor();
   assert.match(await page.locator('#can-play').innerText(), /可以打开/);
   assert.match(await page.locator('#can-train').innerText(), /Python/);
   assert.equal(await page.locator('[data-action=assets]').isVisible(), false);
+  await page.locator('[data-action=all]').press('Enter');
+  await page.locator('#state').filter({ hasText: '准备失败' }).waitFor({ timeout: 60000 });
+  assert.match(await page.locator('#log').innerText(), /训练台已启动/);
   await page.goto(pathToFileURL(resolve('web/setup-node.html')).href);
   await page.locator('#copy').press('Enter');
   await page.locator('#copy-status').filter({ hasText:/复制/ }).waitFor();

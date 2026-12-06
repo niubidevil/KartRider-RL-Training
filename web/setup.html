@@ -17,14 +17,19 @@
         </div>
         <p id="next-step">正在检查本机条件。</p>
         <div class="actions">
-          <button data-action="web">准备网页与默认赛道</button>
-          <button data-action="python">准备 Python 训练依赖</button>
+          <button data-action="all">一键配置环境</button>
           <button data-action="start">启动训练台</button>
           <button id="check">复检</button>
         </div>
         <a id="trainer" hidden>打开训练台</a>
         <p id="state" role="status">正在检查。</p>
-        <details><summary>检测明细与修复命令</summary><ul id="checks"></ul></details>
+        <details><summary>检测明细与分项配置</summary>
+          <ul id="checks"></ul>
+          <div class="actions">
+            <button data-action="web">准备网页与默认赛道</button>
+            <button data-action="python">准备 Python 训练依赖</button>
+          </div>
+        </details>
         <details><summary>完整游戏资源（可选，约 4.7 GB）</summary>
           <p>默认赛道可单独准备，其他图车也可在训练台按需下载。</p>
           <button data-action="assets">下载并校验完整赛道资源</button>
@@ -61,7 +66,7 @@
         report = { ...data.readiness, playback: data.readiness.playback && port?.ready !== false };
         get('can-play').textContent = report.playback ? '可以打开训练台，按需载入比赛资源' : '等待网页环境或端口就绪';
         get('can-train').textContent = report.ready && port?.ready !== false ? '可开始训练' : '待修复 · ' + [...report.missing, ...(port?.ready === false ? [port.name] : [])].join('、');
-        const next = !data.readiness.playback ? 'web' : !report.ready ? 'python' : 'start';
+        const next = report.ready ? 'start' : 'all';
         const recommended = buttons.find(b => b.dataset.action === next);
         get('next-step').textContent = port?.ready === false ? port.repair : '下一步 · ' + recommended.textContent;
         buttons.forEach(b => b.classList.toggle('primary', b === recommended && port?.ready !== false));
