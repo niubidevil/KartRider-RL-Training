@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareTrackRuntime } from '../web-sim/prepare-track-runtime.mjs';
 import { requireTrack } from '../web-sim/race-catalog.mjs';
+import { observationFields } from '../web-sim/observations.mjs';
+import { techniqueFields } from '../web-sim/technique-metrics.mjs';
 
 await prepareTrackRuntime();
 const { controls, createRace, Race, tickMs } = await import('../web-sim/kartsim.mjs');
@@ -12,13 +14,25 @@ const road = await loadNodeRoad();
 test('KartSim real track starts, follows its official route and finishes two laps', () => {
   const race = new Race(road);
   const initial = race.state();
+  const fields = observationFields(true, { extendedObservation: true, detailedObservation: true });
+  const finishDistance = fields.indexOf('finish-distance');
+  const lastLap = fields.indexOf('last-lap');
+  const startingObservation = race.fullObservation(true, true);
+  let finalLapObservation;
   let result = initial;
-  for (let i = 0; i < 25_000 && !result.finished; i += 1) result = race.followCourse(0, 150);
+  for (let i = 0; i < 25_000 && !result.finished; i += 1) {
+    result = race.followCourse(0, 150);
+    if (result.lap === 2 && !finalLapObservation) finalLapObservation = race.fullObservation(true, true);
+  }
   assert.equal(result.finished, true);
   assert.equal(result.lap, 3);
   assert.ok(result.distance > 6900);
   assert.equal(result.crashes, 0);
   assert.equal(result.timeMs, result.ticks * tickMs);
+  assert.equal(startingObservation[lastLap], 0);
+  assert.equal(finalLapObservation[lastLap], 1);
+  assert.ok(finalLapObservation[finishDistance] > 0 && finalLapObservation[finishDistance] < startingObservation[finishDistance]);
+  assert.equal(race.fullObservation(true, true)[finishDistance], 0);
   assert.deepEqual(race.step(0), result);
   assert.deepEqual(race.reset(), initial);
 });
@@ -35,11 +49,59 @@ test('reset reproduces fixed-input states and rejects contradictory pedals', () 
   assert.deepEqual(trace(), first);
 });
 
+test('114-input policies see the two distinct small-boost timers with or without recording', () => {
+  const settings = { extendedObservation: true, detailedObservation: true, techniqueObservation: true };
+  const fields = observationFields(true, settings);
+  const options = fields.indexOf('mini-boost-window');
+  const remaining = fields.indexOf('mini-boost-remaining');
+  const observed = capture => {
+    const race = new Race(road, undefined, undefined, settings);
+    try {
+      if (capture) race.monitorTechniques();
+      const initial = race.fullObservation(true, true);
+      race.kart.runtime.driftLifecycleB50 = 0.5;
+      race.step(0);
+      const eligible = race.fullObservation(true, true);
+      race.step(controls.throttle);
+      const fired = race.fullObservation(true, true);
+      race.reset();
+      assert.deepEqual(race.fullObservation(true, true), initial);
+      return [initial, eligible, fired];
+    } finally { race.dispose(); }
+  };
+  const vectors = observed(false);
+  assert.deepEqual(observed(true), vectors);
+  const [initial, eligible, fired] = vectors;
+  assert.equal(initial.length, 114);
+  assert.equal(initial.slice(fields.indexOf('bend-straight'), fields.indexOf('bend-exit') + 1).reduce((a, b) => a + b), 1);
+  assert.equal(initial[options], 0);
+  assert.equal(initial[remaining], 0);
+  assert.ok(eligible[options] > 0 && eligible[remaining] === 0);
+  assert.ok(fired[options] === 0 && fired[remaining] > 0);
+});
+
 test('driving straight hits the wall and missed route gates cannot complete the race', () => {
   const race = new Race(road);
   const initial = race.state();
+  const fields = observationFields(true, { extendedObservation: true, detailedObservation: true });
+  const wallContactIndex = fields.indexOf('wall-contact');
+  const angle = techniqueFields.indexOf('wallContactAngle');
+  const loss = techniqueFields.indexOf('wallSpeedLoss');
+  const contacts = [];
+  race.monitorTechniques((_, row) => {
+    if (row[angle] != null) contacts.push(row);
+  });
+  let observedContact = false;
   let result = initial;
-  for (let i = 0; i < 5000; i += 1) result = race.step(controls.throttle);
+  for (let i = 0; i < 5000; i += 1) {
+    result = race.step(controls.throttle);
+    if (result.ticks % 4 === 0 && !observedContact) {
+      observedContact = race.fullObservation(true, true, 4)[wallContactIndex] === 1;
+    }
+  }
+  assert.equal(observedContact, true);
+  assert.ok(contacts.length > 0);
+  assert.ok(contacts.every(row => row[angle] >= 0 && row[angle] <= 90 && row[loss] >= 0));
   assert.ok(result.crashes > 0);
   assert.equal(result.finished, false);
   assert.ok(result.lap < 3);

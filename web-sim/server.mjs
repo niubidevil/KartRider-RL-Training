@@ -464,9 +464,22 @@ const app = await createServer({
               next: page + 100 < rows.length ? page + 100 : null });
           }
           if (request.method === 'GET' && path.startsWith('/api/records/')) {
-            const id = path.slice('/api/records/'.length);
+            const [id, suffix, extra] = path.slice('/api/records/'.length).split('/');
+            if (extra !== undefined || (suffix !== undefined && suffix !== 'techniques')) {
+              return reply(response, 404, { error: '找不到该局记录。' });
+            }
             const record = await records.record(id);
             if (!record) return reply(response, 404, { error: '找不到该局记录。' });
+            if (suffix === 'techniques') {
+              const { analyzeReplay } = await import('./replay-techniques.mjs');
+              const csv = url.searchParams.get('format') === 'csv';
+              const analysis = await analyzeReplay(record, { csv, cancelled: () => response.destroyed });
+              if (response.destroyed) return;
+              if (!csv) return reply(response, 200, analysis);
+              response.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8',
+                'Content-Disposition': 'attachment; filename="ppkdc-driving-telemetry.csv"', 'Cache-Control': 'no-store' });
+              return response.end(analysis);
+            }
             return reply(response, 200, record);
           }
           const history = /^\/api\/models\/([^/]+)\/history$/.exec(path);
@@ -579,7 +592,7 @@ const app = await createServer({
               const local = byName.get(name);
               const monitor = local?.monitor ?? { ...taskMonitor(join(runs, name), publication, omitted),
                 stage: config.parent || config.derivedFrom ? 2 : 1,
-                finishAware: config.policyProtocol?.definition?.observation ? false : null,
+                finishAware: config.policyProtocol?.definition?.observation?.includes('finish-distance') ?? null,
                 pace: { elapsedSeconds: config.updateSeconds, drivenHours: Number.isFinite(config.metrics?.physicalSteps)
                   ? config.metrics.physicalSteps * recordFrameMs / 3_600_000 : null } };
               return [name, { name, ...config, monitor, hasPolicy, publication, courseReview,

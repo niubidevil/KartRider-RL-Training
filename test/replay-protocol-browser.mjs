@@ -5,6 +5,7 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pinnedGameRevision } from '../web-sim/recording-format.mjs';
+import { techniqueFields, techniqueMetrics } from '../web-sim/technique-metrics.mjs';
 
 const root = resolve('.runtime/refactor-baseline');
 const area = await mkdtemp(join('.runtime', 'replay-protocol-'));
@@ -35,6 +36,26 @@ try {
   assert.equal(record.configuration.nitroInventory, true);
   assert.equal(record.outcome, 'finished');
   assert.deepEqual(record.edges, source.edges);
+  const analysisPath = origin + '/api/records/' + id + '/techniques';
+  const analysisResponse = await fetch(analysisPath);
+  assert.equal(analysisResponse.status, 200, analysisResponse.ok ? undefined : await analysisResponse.text());
+  const checked = await analysisResponse.json();
+  assert.equal(checked.version, 1);
+  assert.equal(techniqueMetrics.flatMap(([, group]) => group).length, 24);
+  assert.equal(Object.keys(checked.metrics).length, 24);
+  assert.equal(checked.fields.length, 18);
+  assert.deepEqual(checked.fields, techniqueFields);
+  assert.ok(checked.metrics.launchPeak > 200 && checked.metrics.launchDistance > 100);
+  assert.ok(checked.metrics.miniBoostUse > 0 && checked.metrics.miniBoostUse <= 100);
+  assert.ok(checked.metrics.miniBoostGap !== null && checked.metrics.miniBoostOverwrite > 0);
+  assert.ok(checked.metrics.entryRetention > 0 && checked.metrics.longBendSpeed > 0);
+  const csv = await fetch(analysisPath + '?format=csv');
+  assert.equal(csv.status, 200);
+  const rows = (await csv.text()).trimEnd().split('\n').map(line => line.split(','));
+  assert.deepEqual(rows.shift(), ['timeMs', ...techniqueFields]);
+  assert.equal(rows.length, 5771);
+  assert.ok(rows.every((row, tick) => row.length === 19 && Number(row[0]) === tick * 16));
+  console.log('参考回放生成 24 项评测指标和 5,771 行逐拍监测。');
   const exported = await upload(record);
   assert.deepEqual((await exported.json()).ids, [id]);
   const unknown = await upload({ ...source, edges: source.edges.slice(0, 5) });
@@ -62,6 +83,7 @@ try {
       { ...config, physics: record.raceProtocol.definition.physics, vehicleData: profile });
     try {
       const replay = keyReplay(race, record);
+      const monitor = race.monitorTechniques();
       let state = race.state();
       const trace = [];
       while (!replay.done(state)) {
@@ -71,19 +93,31 @@ try {
         trace.push(JSON.stringify([p.x, p.y, p.z, v.x, v.y, v.z]) + '\n');
       }
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(trace.join('')));
-      return { state, digest: Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('') };
+      return { state, digest: Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join(''),
+        metrics: monitor.result().metrics };
     } finally {
       race.dispose();
     }
   }, record);
   assert.equal(traced.digest, expected.positionAndVelocitySha256);
   assert.deepEqual(traced.state, expected.finish);
-  console.log('Node 与 Edge 原车物理逐拍散列一致', traced.digest);
+  for (const [key, value] of Object.entries(checked.metrics)) {
+    if (Number.isFinite(value)) assert.ok(Math.abs(traced.metrics[key] - value) < 1e-6, key);
+    else assert.deepEqual(traced.metrics[key], value, key);
+  }
+  console.log('训练端与浏览器驾驶指标一致，原车物理逐拍散列一致', traced.digest);
 
-  await page.evaluate(id => dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: '', id } })), id);
+  await page.evaluate(id => dispatchEvent(new CustomEvent('ppkdc-record-run', { detail: { run: '', id, autoplay: false } })), id);
   await page.waitForFunction(id => document.querySelector('#race-record').value === id, id);
   assert.match(await page.locator('#scene-status').textContent(), /KartSim-Train 参考 · 原车物理/);
   assert.ok(await page.locator('#live-model-config').isHidden());
+  await page.getByRole('button', { name: '驾驶分析' }).click();
+  await page.getByText('驾驶评测 · 24 项指标').waitFor();
+  const techniquePanel = page.getByRole('region', { name: '单局驾驶分析' });
+  assert.equal(await techniquePanel.locator('dt').count(), 24);
+  assert.equal(await techniquePanel.getByRole('link', { name: '导出逐拍监测 CSV' }).getAttribute('href'),
+    '/api/records/' + id + '/techniques?format=csv');
+  await page.getByRole('button', { name: '播放回放' }).click();
   await page.waitForFunction(() => document.querySelector('#scene-playback-status').textContent === 'KartSim 正在播放本局。',
     null, { timeout: 100_000 });
   const pause = page.locator('#pause-3d');

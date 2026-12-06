@@ -239,7 +239,8 @@ async function browserPages() {
       await page.waitForURL('**/#training-current');
       await page.locator('#new-again').click();
     };
-    const drivingSwitches = ['startBoost', 'nitroInventory', 'instant', 'extendedObservation', 'multiHeadActions'];
+    const drivingSwitches = ['startBoost', 'nitroInventory', 'instant', 'extendedObservation', 'detailedObservation',
+      'techniqueObservation', 'multiHeadActions'];
     await launch('派发后台训练');
     const simpleLaunch = launches.pop();
     assert.equal(simpleLaunch.policyMode, 'full');
@@ -445,7 +446,7 @@ async function browserModel(run) {
     await page.goto(origin + '/web/#data');
     await page.locator('#archive-model').selectOption(run);
     await page.locator('#archive-history').click();
-    await page.getByRole('dialog', { name: '训练历史' }).locator('tbody tr').first().waitFor();
+    await page.getByRole('dialog', { name: '训练历史' }).getByRole('list', { name: '训练记录' }).locator(':scope > li').first().waitFor();
     await page.keyboard.press('Escape');
     await page.goto(origin + '/web/#training-history');
     const row = page.locator('#history-list tr[data-job="' + run + '"]');
@@ -545,6 +546,11 @@ async function backendControls() {
   name = undefined;
   name = (await api('/api/training', create, 202)).name;
   await waitFor(async () => (await job())?.status === 'complete');
+  const policy = await api('/api/runs/' + name + '/policy.json');
+  assert.equal(policy.observationSize, 114);
+  assert.deepEqual(policy.policyProtocol.definition.observation.slice(94, 96), ['last-lap', 'finish-distance']);
+  assert.equal(policy.policyProtocol.definition.observation.at(-1), 'mini-boost-remaining');
+  assert.equal((await job()).monitor.finishAware, true);
   await browserModel(name);
   name = undefined;
   console.log('LLM read-only, one-game round trip, fixed checkpoint interval and imported model resume passed.');

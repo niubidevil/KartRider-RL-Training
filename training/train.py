@@ -84,6 +84,7 @@ class Progress(BaseCallback):
                     "raceMode": self.environment.race_mode if self.environment is not None else None,
                     "raceRecord": recording if self.environment is not None else None,
                     "telemetry": info['telemetry'], "rewardComponents": info['rewardComponents'],
+                    **({'techniques': info['techniques']} if info.get('techniques') else {}),
                 })
         return True
 
@@ -122,6 +123,8 @@ def evaluate(environment, model, cruise, qualification=False, capture=False, sce
             }
             if capture:
                 result['edges'] = environment.edges
+                if info.get('techniques'):
+                    result['techniques'] = info['techniques']
                 result.update(environment.resources)
                 if info['outcome'] == 'finished':
                     threshold = info['distance'] - 500
@@ -282,6 +285,7 @@ def race_record(environment, result, stage, steps):
         'createdAt': time_ns() // 1_000_000,
         'crashes': result['crashes'], 'edges': result['edges'], 'section': result['section'],
         'completedLaps': max(0, result['lap'] - 1),
+        **({'techniques': result['techniques']} if result.get('techniques') else {}),
         **({'scenario': result['scenario']} if 'scenario' in result else {}),
         **({'raceProtocol': environment.race_protocol} if hasattr(environment, 'race_protocol') else {}),
     }

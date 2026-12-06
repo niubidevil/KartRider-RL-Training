@@ -11,7 +11,7 @@ LIMIT = 16 * 1024 * 1024
 HEADER = struct.Struct("<4sHHII")
 REQUEST = struct.Struct("<HBBBbdI")
 RESPONSE = struct.Struct("<HHI")
-OPERATIONS = {"reset": 0, "drive": 1, "step": 2}
+OPERATIONS = {"reset": 0, "drive": 1, "step": 2, "analysis": 3}
 
 
 def read_event(pipe, size):

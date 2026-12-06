@@ -550,7 +550,7 @@ export function initializeTraining() {
     modelSelect.value = '';
     updateModel();
     setSettings({ ...defaults, engineGrade: 9, fullTicks: 1, instant: true, startBoost: true, nitroInventory: true,
-      originalVehicle: false, extendedObservation: false, multiHeadActions: false,
+      originalVehicle: false, extendedObservation: false, detailedObservation: false, techniqueObservation: false, multiHeadActions: false,
       demoEpochs: 3, driftReward: 0.08, nitroReward: 0.1, instantReward: 0.1 });
     get('form-message').textContent = '已载入疾影 迅参考预设，使用与示范按键配套的基础观察和单头动作。';
   });

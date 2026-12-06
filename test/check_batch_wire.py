@@ -41,6 +41,11 @@ def verify():
                     counts["decisions"] += 1
                     counts["physicalSteps"] += position - previous[slot]
                 previous[slot] = position
+        analyses = batch.request([(slot, {"operation": "analysis", "cruise": 150}) for slot in range(2)])
+        for slot, analysis in enumerate(analyses):
+            assert analysis.pop("observation") == ()
+            assert analysis == single[slot].request_frame("analysis")
+            assert len(analysis["techniques"]["metrics"]) == 24
         try:
             batch.request([(0, {"operation": "reset", "cruise": 150})] * 2)
         except RuntimeError as error:

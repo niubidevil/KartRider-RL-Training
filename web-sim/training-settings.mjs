@@ -1,4 +1,5 @@
 import schema from '../training/settings.json' with { type: 'json' };
+import { usesTechniqueObservation } from './observations.mjs';
 
 export { schema };
 export const defaults = Object.fromEntries(Object.entries(schema).map(([key, rule]) => [key, rule.default]));
@@ -80,5 +81,7 @@ export const contract = (settings, mode) => [settings.engineGrade, settings[mode
   mode === 'full' && settings.instant, settings.startBoost === true, settings.nitroInventory === true,
   ...(settings.originalVehicle ? ['original'] : []),
   ...(mode === 'full' && settings.extendedObservation ? ['extended'] : []),
+  ...(mode === 'full' && settings.extendedObservation && settings.detailedObservation ? ['detailed'] : []),
+  ...(mode === 'full' && usesTechniqueObservation(settings) ? ['technique'] : []),
   ...(mode === 'full' && settings.multiHeadActions ? ['multi'] : []),
 ].join('/');

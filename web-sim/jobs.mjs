@@ -272,7 +272,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs'),
     const launchTime = lastMetricIndex < 0 ? null : events.slice(0, lastMetricIndex).findLast(event => event.event === 'launch')?.time;
     const monitor = { ...taskMonitor(directory, publication, omitted),
       ...taskPace({ ...job, startSteps: earlierStart?.startSteps }, updates, Date.parse(launchTime)),
-      finishAware: job.policyMode === 'full' || job.policyMode === 'speed' ? false : null };
+      finishAware: job.policyMode === 'full' ? Boolean(job.settings?.extendedObservation && job.settings?.detailedObservation)
+        : job.policyMode === 'speed' ? false : null };
     return {
       ...job, ...selectionOf(job), queued, slotOccupied: running,
       queueTime: (segmentReady && !job.queued ? last.queuedAt : job.queuedAt) ?? (Date.parse(job.createdAt) || 0),
@@ -283,9 +284,9 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs'),
       sealedSteps, completedRaces: update?.completedRaces ?? start?.completedRaces ?? sealedEvent?.completedRaces ?? episodes.length,
       sealedRaces: Math.max(start?.completedRaces ?? 0, sealedEvent?.completedRaces ?? 0),
       status: phase, recoverable: existsSync(join(directory, 'checkpoint.zip')), hasPolicy: hasPublishedPolicy(directory),
-      versionReady: currentVersion(job), queueProblem,
       groupBlocking: Boolean(job.group && !job.continuedAs && !running && ['failed', 'paused'].includes(phase) &&
         !(job.automatic && ['step-budget', 'time-budget'].includes(last?.reason))),
+      versionReady: currentVersion(job), queueProblem,
       stepsPerSecond: metrics?.stepsPerSecond, sessionSeconds: metrics?.sessionSeconds,
       trainingElapsedSeconds: metrics?.trainingElapsedSeconds,
       courseDecisions: events.findLast(event => event.courseDecisions)?.courseDecisions,
@@ -354,11 +355,11 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs'),
       if (job.qualification) args.push('--qualification');
     }
     const logPath = join(stateDir, job.name + '.log');
-    const handle = openSync(logPath, 'a');
     const dispatch = { id: randomUUID(), time: Date.now(), continued, history, lockedClaim: process.platform === 'win32' };
     const committed = { ...job, queued: false, pendingResume: undefined, pendingHistory: undefined, pid: null,
       allocation, trainingThreads, dispatch };
     writeJson(jobFile(job.name), committed);
+    const handle = openSync(logPath, 'a');
     try {
       writeFileSync(handle, JSON.stringify({
         event: 'launch', time: new Date().toISOString(), continued, learningRate: job.learningRate, dispatch: dispatch.id,
@@ -415,7 +416,6 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs'),
 
   const api = {
     list, catalog,
-    savedFastestMode: name => savedJob(name)?.fastestOnly === true,
     scheduler(all = list()) {
       const slots = slotLimit();
       const active = all.filter(job => job.slotOccupied);
@@ -430,6 +430,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs'),
       api.advance();
       return api.scheduler();
     },
+    savedFastestMode: name => savedJob(name)?.fastestOnly === true,
     owner: name => savedJob(name)?.modelId ?? name,
     legacy: name => !savedJob(name)?.modelId,
     registerImport(name, metadata) {
@@ -466,8 +467,8 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs'),
         targetRaces: job.targetRaces, completedRaces: c.completedRaces ?? 0, automatic: job.automatic, ...segment };
     },
     advance() {
-      const all = list();
       if (!canAdvance()) return;
+      const all = list();
       const slots = slotLimit();
       const occupying = all.filter(job => job.slotOccupied);
       for (const queued of queuedJobs(all)) {
@@ -607,15 +608,15 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs'),
       if (seeds.length > 1) {
         job.group = name;
         job.groupOrder = 1;
-        const staged = [];
         const order = nextOrder(all);
+        const staged = [];
         try {
           for (const [index, groupSeed] of seeds.entries()) {
             const next = { ...job, name: index ? name + '-s' + (index + 1) : name,
               seed: groupSeed, queued: true, groupOrder: index + 1, queuedAt: Date.parse(job.createdAt), queueOrder: order + index };
             if (modelLabel) Object.assign(next, { modelId: next.name, modelLabel: modelLabel + ' · 种子 ' + groupSeed });
-            const file = jobFile(next.name);
             next.pendingHistory = initialHistory(next);
+            const file = jobFile(next.name);
             writeJson(file, next);
             staged.push(file);
           }
@@ -623,9 +624,9 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs'),
           for (const file of staged) unlinkSync(file);
           throw error;
         }
-      }
         api.advance();
         return { name, modelId: name, waiting: savedJob(name).queued, queued: seeds.length - 1 };
+      }
       return { ...enqueue(job, undefined, initialHistory(job)), queued: 0 };
     },
     derive(name, values) {
@@ -692,12 +693,12 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs'),
       if (!validRunName(name) || !existsSync(jobFile(name))) throw Object.assign(new Error('任务不存在。'), { statusCode: 404 });
       const job = JSON.parse(readFileSync(jobFile(name), 'utf8'));
       const current = inspect(job);
-      if (action === 'pause') {
       if (action === 'cancel') {
         if ((!current.queued && !current.groupBlocking) || current.slotOccupied) throw conflict('仅排队项或阻塞同组的种子可以取消。');
         writeJson(jobFile(name), { ...job, queued: false, cancelled: true, pendingResume: undefined, pendingHistory: undefined });
         return { name, accepted: true };
       }
+      if (action === 'pause') {
         if (current.status === 'pausing') return { name, accepted: true };
         if (current.status !== 'running' && !((job.automatic || job.fastestOnly) && current.status === 'evaluating') ||
             !existsSync(runDirectory(name))) throw conflict('当前还不能暂停。');

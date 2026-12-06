@@ -3,6 +3,7 @@ import { kartFor, trackFor } from './race-selection.mjs';
 import { paintKart } from './resource-gallery.mjs';
 import { summarizeEpisodes, courseTitle } from './workbench.mjs';
 import { schema } from '../web-sim/training-settings.mjs';
+import { techniqueScores } from './technique-view.mjs';
 
 export const stateLabel = { queued: '排队中', starting: '启动中', running: '训练中', pausing: '等待封存', evaluating: '评估中',
   paused: '已暂停', complete: '已完成', failed: '失败', cancelled: '已取消', imported: '已导入', ended: '已结束' };
@@ -69,7 +70,7 @@ function score(title, row, compare) {
     metric('库存', shown(row?.endNitro, ' 个')));
   const details = element('details');
   details.dataset.metric = title;
-  details.append(element('summary', '驾驶指标'), stats);
+  details.append(element('summary', '驾驶指标'), stats, techniqueScores(row?.techniques));
   box.append(head, details);
   return box;
 }

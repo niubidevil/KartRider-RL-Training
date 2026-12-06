@@ -12,6 +12,8 @@ export const parameterHelp = {
   environments: '同时给同一个 AI 提供练习经验的虚拟车数量。按局用 1 辆，按小时支持 1 至 16 辆。默认每次采样 256 步，可直接选 1、2、4、8、16 辆。其他数量请在专业模式中把采样步数设为车数和批量大小的公倍数。',
   originalVehicle: '用游戏资源中的原车型参数、碰撞尺寸和加速时序。',
   extendedObservation: '让 AI 看到前方五道赛门的位置，并向五个方向探测路面。',
+  detailedObservation: '开启扩展观察后，可从 27 项增加到 96 项，让 AI 看到车辆姿态、加速状态、赛门高度和方向、路面边缘及剩余距离。',
+  techniqueObservation: '开启前两级扩展观察后，从 96 项增加到 114 项，加入加速度、弯道阶段、按键时序和小喷窗口。',
   multiHeadActions: '让 AI 分别选择转向、踏板、漂移、氮气和瞬时加速。开启时会一起打开瞬时加速键。',
   shortcutReward: '练习局从有效近道通过时额外加分。',
   learningRate: '每次学习时调整跑法的幅度。',

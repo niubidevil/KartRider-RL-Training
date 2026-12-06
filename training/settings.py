@@ -55,5 +55,7 @@ def driving_contract(values, mode):
 
 
 def policy_contract(values, mode):
+    extended = mode == 'full' and values['extendedObservation']
+    detailed = extended and values['detailedObservation']
     return (*driving_contract(values, mode), values['originalVehicle'],
-            mode == 'full' and values['extendedObservation'], mode == 'full' and values['multiHeadActions'])
+            extended, detailed, detailed and values['techniqueObservation'], mode == 'full' and values['multiHeadActions'])

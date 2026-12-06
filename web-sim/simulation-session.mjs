@@ -3,7 +3,7 @@ import { prepareTrackRuntime } from './prepare-track-runtime.mjs';
 import { registerGameImports } from './game-version.mjs';
 import { legacyPhysics } from './recording-format.mjs';
 import { policyProtocol, raceProtocol } from './protocol.mjs';
-import { launchScenario, requireScenario } from './race-scenarios.mjs';
+import { launchScenario, requireScenario, standardScenario } from './race-scenarios.mjs';
 import { pairedQualification } from './paired-qualification.mjs';
 
 export async function simulationFactory(trackId, kartId, options = {}) {
@@ -28,6 +28,7 @@ export async function simulationFactory(trackId, kartId, options = {}) {
         if (operation === 'qualify') {
           return { verdict: pairedQualification(message.candidate, message.control, race.lapTarget, message.marginMs) };
         }
+        if (operation === 'analysis') return { techniques: race.techniques?.collect ? race.techniques.result() : null };
         const edges = message.capture ? [] : undefined;
         race.onEdges = edges ? (time, values) => edges.push(...values.map(e => [time, e.action, Number(e.down)])) : undefined;
         if (operation === 'demo') {
@@ -48,6 +49,7 @@ export async function simulationFactory(trackId, kartId, options = {}) {
           const scenario = message.scenario === undefined ? null : requireScenario(message.scenario);
           if (scenario && message.practice) throw new RangeError('正式赛测须从正式起点出发。');
           race.reset(message.practice);
+          if (message.capture) race.monitorTechniques(undefined, !scenario || scenario.id === standardScenario.id);
           if (scenario) launchScenario(race, scenario);
         } else if (operation === 'step' || operation === 'drive') {
           const { ticks, offset, pressed } = message;
@@ -63,7 +65,8 @@ export async function simulationFactory(trackId, kartId, options = {}) {
           throw new RangeError('未知仿真操作。');
         }
         const full = message.full === true;
-        const observation = full ? race.fullObservation(options.extendedObservation) : race.observation(cruise);
+        const observation = full ? race.fullObservation(options.extendedObservation, options.detailedObservation, options.fullTicks)
+          : race.observation(cruise);
         return { state: race.state(), observation, telemetry: { ...race.telemetry },
           ...(message.capture ? { resources: { endNitro: race.kart.state.nitro, endGauge: race.kart.mainGaugeRatio() } } : {}),
           lapTarget: race.lapTarget, raceMode, trackHash, kartHash, edges,

@@ -40,7 +40,11 @@ def driving_spaces(mode, settings):
     actions = FULL_ACTIONS + (tuple(mask | 64 for mask in FULL_ACTIONS) if settings["instant"] else ())
     action_space = (gym.spaces.MultiDiscrete(ACTION_HEADS) if full and settings["multiHeadActions"]
                     else gym.spaces.Discrete(len(actions) if full else len(OFFSETS)))
-    dimensions = 27 if full and settings["extendedObservation"] else 12 if full else 4
+    dimensions = 12 if full else 4
+    if full and settings["extendedObservation"]:
+        dimensions = 96 if settings["detailedObservation"] else 27
+        if settings["detailedObservation"] and settings["techniqueObservation"]:
+            dimensions = 114
     return gym.spaces.Box(-np.inf, np.inf, (dimensions,), np.float32), action_space, actions
 
 
@@ -226,6 +230,7 @@ class KartSimEnvironment(gym.Env):
             if self.capture:
                 info['edges'] = self.edges
                 info['cruise'] = self.cruise
+                info['techniques'] = self.request_frame('analysis').get('techniques')
         terminated = finished or stalled or drill_clear
         return observation, reward, terminated, bool(timeout and not terminated), info
 

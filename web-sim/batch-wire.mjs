@@ -2,7 +2,7 @@ const magic = 'PPKD';
 const version = 1;
 const headerSize = 16;
 const sizeLimit = 16 * 1024 * 1024;
-const operations = ['reset', 'drive', 'step'];
+const operations = ['reset', 'drive', 'step', 'analysis'];
 
 export async function* batchFrames(stream) {
   let input = Buffer.alloc(0);
@@ -41,9 +41,10 @@ export function decodeBatch(data, size) {
     const length = data.readUInt32LE(offset + 14);
     offset += 18;
     if (id >= size || ids.has(id) || !operation || flags & ~3 || length > 4096 || offset + length > data.length ||
-        (operation !== 'reset' && (length || ticks < 1 || ticks > 64 ||
+        ((operation === 'drive' || operation === 'step') && (length || ticks < 1 || ticks > 64 ||
           (operation === 'drive' ? action < 0 || ((action & 4) && (action & 8)) : Math.abs(action) > 50))) ||
-        (operation === 'reset' && (ticks || action)) || !Number.isFinite(cruise) || cruise < 80 || cruise > 200) {
+        (operation === 'reset' && (ticks || action)) || (operation === 'analysis' && (length || ticks || action)) ||
+        !Number.isFinite(cruise) || cruise < 80 || cruise > 200) {
       throw new Error('无效或重复的批量环境条目。');
     }
     const extra = length ? JSON.parse(data.toString('utf8', offset, offset + length)) : {};

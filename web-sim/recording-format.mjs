@@ -38,9 +38,12 @@ export function validateRecording(record) {
       !Number.isInteger(c.engineGrade) || c.engineGrade < 0 || c.engineGrade > 9 || c.speed !== 7 ||
       c.startSlot !== 0 || c.personalNitro !== true || c.resourceVersion !== 'p3553' || c.garageParts?.length || c.flyingPet ||
       !Array.isArray(record.edges) || record.edges.length > 800_000) throw new TypeError('按键记录的场景或格式不兼容。');
-  if (c.practice !== undefined && (!['mid', 'focus'].includes(c.practice?.kind) ||
+  if (c.practice !== undefined && (!['mid', 'focus', 'drill'].includes(c.practice?.kind) ||
       !Number.isSafeInteger(c.practice.section) || c.practice.section < 0 ||
-      !Number.isSafeInteger(c.practice.seed) || c.practice.seed < 0)) throw new TypeError('练习起点字段无效。');
+      !Number.isSafeInteger(c.practice.seed) || c.practice.seed < 0 ||
+      (c.practice.flying && (c.practice.flying !== true || c.practice.kind !== 'drill')))) {
+    throw new TypeError('练习起点字段无效。');
+  }
   let time = 0;
   for (const edge of record.edges) {
     if (!Array.isArray(edge) || edge.length !== 3 || !Number.isInteger(edge[0]) || edge[0] < time ||

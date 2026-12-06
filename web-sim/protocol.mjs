@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { legacyPhysics, originalPhysics, orderedInputMap, recordFrameMs, startRuleFor } from './recording-format.mjs';
+import { observationFields } from './observations.mjs';
 
 export { legacyPhysics, originalPhysics };
 
@@ -92,12 +93,7 @@ export function raceProtocol(selection, profile, settings) {
 }
 
 export function policyProtocol(raceId, full, settings) {
-  const observation = full ? ['speed', 'gauge', 'nitro-slots', 'drift',
-    ...[4, 12, 25, 50].flatMap(distance => ['offset-' + distance, 'heading-' + distance])]
-    : ['heading', 'bend', 'speed', 'cruise'];
-  if (full && settings.extendedObservation) observation.push(
-    ...[1, 2, 3, 4, 5].flatMap(index => ['gate-forward-' + index, 'gate-offset-' + index]),
-    'ray-left-far', 'ray-left', 'ray-forward', 'ray-right', 'ray-right-far');
+  const observation = observationFields(full, settings);
   const masks = full ? [0, 1, 2, 3].flatMap(steer => [0, 4, 8].flatMap(pedal =>
     [0, 16].flatMap(drift => [0, 32].map(boost => steer | pedal | drift | boost)))) : [-15, 0, 12, 25, 40];
   const actions = full && settings.instant ? [...masks, ...masks.map(mask => mask | 64)] : masks;

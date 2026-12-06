@@ -5,6 +5,7 @@ import { keyRecording, validateRecording } from './recording-format.mjs';
 import { recordingProtocol } from './protocol.mjs';
 import { committedBatchStep, committedRecord, publishedFile, publishedRecords, recordFile } from './publication.mjs';
 import { standardScenario } from './race-scenarios.mjs';
+import { recordedTechniqueScores } from './technique-metrics.mjs';
 
 const runName = '[a-z0-9][a-z0-9_-]{0,100}';
 const evaluationName = /^eval-(?:\d{12}-)?\d{3}(?:-[a-f0-9]{8})?$/;
@@ -93,11 +94,13 @@ export function normalizeRaceRecord(input, stage = 'import') {
       ...(c.practice.flying ? { flying: true } : {}) } } : {}),
   };
   const outcome = input.outcome ?? 'unverified';
-  if (!['finished', 'stalled', 'timeout', 'incomplete', 'unverified'].includes(outcome)) {
+  const techniques = recordedTechniqueScores(input.techniques);
+  if (!['finished', 'stalled', 'timeout', 'incomplete', 'unverified', 'drill-clear'].includes(outcome)) {
     throw new TypeError('单局结束状态无效。');
   }
   return {
     ...keyRecording(configuration, input.edges, outcome, duration),
+    ...(techniques ? { techniques } : {}),
     ...(protocol.definition ? { raceProtocol: protocol } : {}),
     ...(input.importInfo?.source === 'kartsim-train-reference' ?
       { importInfo: { source: 'kartsim-train-reference', timing: 'scheduled-go-v1' } } : {}),

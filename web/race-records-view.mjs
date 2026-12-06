@@ -3,6 +3,7 @@ import { selectionTitle } from './race-selection.mjs';
 import { discardNotice, importRaceFile, sourceLabel } from './archive-view.mjs';
 import { raceClock, get, request } from './shared.mjs';
 import { originalPhysics } from '../web-sim/recording-format.mjs';
+import { techniqueScores } from './technique-view.mjs';
 
 export function initializeRaceRecords() {
   const select = get('race-record');
@@ -10,16 +11,25 @@ export function initializeRaceRecords() {
   const status = get('scene-status');
   const action = get('play-3d');
   const download = get('record-export');
-  const labels = { finished: '完赛', stalled: '停滞', timeout: '超时', incomplete: '未完赛', unverified: '待核对' };
+  const analysis = get('record-techniques');
+  const analysisPanel = get('record-technique-panel');
+  const analysisStatus = get('record-technique-status');
+  const analysisExport = get('record-technique-export');
+  const analysisScores = get('record-technique-scores');
+  const labels = { finished: '完赛', stalled: '停滞', timeout: '超时', incomplete: '未完赛', unverified: '待核对', 'drill-clear': '练习完成' };
   let offset = 0;
   let activeRun = '';
   let serial = 0;
   let loading = false;
   let records = [];
+  let analysisRequest;
 
   function showSelection() {
     const row = records.find(item => item.id === select.value);
     action.disabled = !row?.configuration || Boolean(row.error);
+    analysisRequest?.abort();
+    analysis.disabled = action.disabled;
+    analysisPanel.hidden = true;
     download.hidden = action.disabled;
     if (!row) return;
     if (!row.configuration) { status.textContent = row.error ?? '记录缺少赛道或车型信息，请从来源训练重测封存。'; return; }
@@ -98,6 +108,29 @@ export function initializeRaceRecords() {
     }
   }
   action.addEventListener('click', () => void play());
+  analysis.addEventListener('click', async () => {
+    analysisRequest?.abort();
+    const pending = new AbortController();
+    analysisRequest = pending;
+    const path = '/api/records/' + encodeURIComponent(select.value) + '/techniques';
+    analysis.disabled = true;
+    analysisPanel.hidden = false;
+    analysisStatus.textContent = '正在按原图车和按键复跑。';
+    analysisScores.replaceChildren();
+    analysisExport.hidden = true;
+    try {
+      const result = await (await request(path, { signal: pending.signal })).json();
+      if (pending.signal.aborted) return;
+      analysisScores.replaceChildren(techniqueScores(result));
+      analysisStatus.textContent = '驾驶评测 · 24 项指标';
+      analysisExport.href = path + '?format=csv';
+      analysisExport.hidden = false;
+    } catch (error) {
+      if (!pending.signal.aborted) analysisStatus.textContent = error.message;
+    } finally {
+      if (!pending.signal.aborted) analysis.disabled = false;
+    }
+  });
   addEventListener('ppkdc-page', event => {
     if (event.detail === 'live' && !records.length && !loading) void load();
     if (event.detail !== 'live') { serial++; loading = false; showSelection(); }

@@ -104,12 +104,18 @@
         </div>
         <div class="actions">
           <button type="button" id="play-3d" class="primary" disabled>播放回放</button>
+          <button type="button" id="record-techniques" disabled>驾驶分析</button>
           <a id="record-export" class="action-link" download hidden>导出这一局</a>
           <button type="button" id="records-prev" disabled>上一页</button>
           <button type="button" id="records-next" disabled>下一页</button>
           <small id="record-count" aria-live="polite"></small>
         </div>
         <p id="scene-status" role="status">选择一局以查看记录。</p>
+        <section id="record-technique-panel" aria-label="单局驾驶分析" hidden>
+          <p id="record-technique-status" role="status"></p>
+          <a id="record-technique-export" class="action-link" download hidden>导出逐拍监测 CSV</a>
+          <div id="record-technique-scores"></div>
+        </section>
         </div>
         <div id="player-heading" class="player-heading" hidden>
           <div><h2 id="live-race-title" tabindex="-1"></h2><div class="race-metadata"><span id="live-race-context"></span><span id="scene-run-readout"></span></div></div>

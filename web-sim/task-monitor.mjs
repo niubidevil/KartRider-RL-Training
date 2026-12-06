@@ -19,6 +19,8 @@ function savedRace(directory, publication, generation) {
     outcome: official.outcome, timeMs: official.timeMs, crashes: official.crashes, distance: official.distance,
     lap: official.lap, section: official.section, raceRecord: official.raceRecord,
     endNitro: official.endNitro, endGauge: official.endGauge, final500Ms: official.final500Ms,
+    ...(official.techniques ? { techniques: official.techniques } : {}),
+    finishAware: report.config?.policyProtocol?.definition?.observation?.includes('finish-distance') ?? null,
   } : null;
   reportCache.set(file, { race, mtimeMs: stat.mtimeMs, size: stat.size });
   return race;
@@ -87,6 +89,7 @@ export function taskMonitor(directory, publication = publishedState(directory), 
   const best = publication?.fastest ?? summary.best;
   const driver = best?.generation ?? publication?.latest ?? 'legacy';
   return { ...summary, best: withReplay(summary.best), last: withReplay(summary.last), farthest: withReplay(summary.farthest),
+    finishAware: summary.last?.finishAware ?? null,
     driverReady: existsSync(publishedFile(directory, 'policy.json', publication, driver)) &&
       existsSync(publishedFile(directory, 'policy.onnx', publication, driver)),
     exports: {

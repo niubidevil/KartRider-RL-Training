@@ -11,6 +11,8 @@
   "instant": {"label":"全控加入瞬时加速键", "group":"驾驶协议", "default":true,"legacyDefault":false},
   "originalVehicle": {"label":"原车型固定步物理", "group":"驾驶协议", "default":false},
   "extendedObservation": {"label":"扩展观察赛门和路面探测", "group":"驾驶协议", "default":true,"legacyDefault":false},
+  "detailedObservation": {"label":"详细观察车辆、路面和终点", "group":"驾驶协议", "default":true,"legacyDefault":false},
+  "techniqueObservation": {"label":"技巧观察动作时序与小喷", "group":"驾驶协议", "default":true,"legacyDefault":false},
   "multiHeadActions": {"label":"五头离散全控", "group":"驾驶协议", "default":true,"legacyDefault":false},
   "demoEpochs": {"label":"参考按键模仿轮次", "group":"驾驶协议", "default":0,"min":0,"max":20,"hint":"使用疾影 迅参考预设，从零开始。只学习通过模拟校验的无碰撞前段。"},
   "groupStepBudget": {"label":"多种子总步数上限", "group":"预算与评估", "default":1000000,"min":64,"max":10000000},

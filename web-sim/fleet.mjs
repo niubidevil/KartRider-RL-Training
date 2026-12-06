@@ -202,7 +202,7 @@ export function trainingFleet(root, { token, bind = '127.0.0.1', port = 8794, ca
       const updates = Number.isFinite(job.stepsPerSecond) ? [{ ...measurement, steps: job.progress,
         stepsPerSecond: job.stepsPerSecond, sessionSeconds: job.sessionSeconds }] : [];
       return { ...job, remote: true, changes: [], updates: [],
-        monitor: { ...taskMonitor(runDir(job.name)), ...taskPace(job, updates, null), finishAware: false } };
+        monitor: { ...taskMonitor(runDir(job.name)), ...taskPace(job, updates, null) } };
     }),
     enqueue(id, values) {
       const machine = worker(id);

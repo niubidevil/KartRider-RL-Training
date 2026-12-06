@@ -54,7 +54,7 @@ The Python trainer uses Gymnasium and Stable-Baselines3’s Proximal Policy Opti
 
 | Setting | What it does |
 | --- | --- |
-| Driving controls | A new full-control policy receives 27 numeric inputs, including vehicle state, five upcoming gates, and road probes in five directions. Five action heads choose steering, throttle or brake, drift, nitro, and instant acceleration at the same decision. Start boost and nitro inventory updates are enabled. Existing models retain their saved driving protocol. |
+| Driving controls | A new full-control policy receives 114 numeric inputs, including vehicle state, upcoming gates, road boundaries, corner phase, input timing, and drift boost timing. Five action heads choose steering, throttle or brake, drift, nitro, and instant acceleration at the same decision. Start boost and nitro inventory updates are enabled. Existing models retain their saved driving protocol. |
 | Practice budget | By-race training uses one kart for an exact count. By-hour training uses elapsed wall time and stops after the current learning batch. The default hourly setup is one hour with 16 virtual karts. You can use 1–16 karts to collect experience for the same policy. The rollout size must be divisible by the number of karts and the minibatch size. |
 | Courses | Use normal starts or practice finishing from different positions. In **弯道专项** (Corner drill), enter a track section number and optionally enable a flying start. The simulation resets after that section so the policy can practice the same approach repeatedly. |
 | Tuning | Simple mode exposes common settings. Professional mode adds simulation, controls, compute, and PPO settings. Custom mode lets you choose parameters and their allowed ranges, including through a JSON import. |

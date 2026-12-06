@@ -15,6 +15,8 @@ import { advanceCheckpointReset } from '../.runtime/KartSim-main/client/src/time
 import { legacyPhysics, originalPhysics } from './recording-format.mjs';
 import { VehicleTransform } from './vehicle-transform.mjs';
 import { claimShortcut, courseShortcuts, practiceStart } from './practice-start.mjs';
+import { appendDetailedObservation, lookAheadDistances, observationGateCount, shortRayAngles, usesTechniqueObservation } from './observations.mjs';
+import { TechniqueAnalysis } from './technique-analysis.mjs';
 
 export const trackId = 'village_R01';
 export const archiveName = 'track_village_R01.rho';
@@ -112,10 +114,12 @@ export class Race {
     this.startBoost = settings.startBoost ?? original;
     this.nitroInventory = settings.nitroInventory ?? original;
     this.clipMs = original ? settings.vehicleData.clipMs : null;
+    this.techniqueObservation = usesTechniqueObservation(settings);
     this.reset(settings.practice);
   }
 
   reset(practice) {
+    this.techniques = null;
     this.practice = practice ? practiceStart(this.road, practice) : null;
     this.shortcutClaims = this.practice ? new Set() : null;
     if (this.practice) this.shortcuts ??= courseShortcuts(this.road);
@@ -132,6 +136,7 @@ export class Race {
     this.input = new DrivingInputAccumulator();
     this.pressed = 0;
     this.ticks = 0;
+    this.lastWallTick = -Infinity;
     this.telemetry = { driftMs: 0, nitroMs: 0, instantStarts: 0 };
     this.finished = false;
     this.kart.resetFromRouteFrame(this.track.getStart());
@@ -189,6 +194,7 @@ export class Race {
     }
     this.coordinator.run(this.now, this.input.snapshot());
     this.runtime?.traps?.present(this.now);
+    if (this.techniqueObservation) this.techniques = new TechniqueAnalysis(this, undefined, true, false);
     return this.state();
   }
 
@@ -247,6 +253,12 @@ export class Race {
     };
   }
 
+  monitorTechniques(trace, formalStart = true) {
+    this.techniques = new TechniqueAnalysis(this, trace, formalStart);
+    trace?.(this.ticks * tickMs, this.techniques.row());
+    return this.techniques;
+  }
+
   step(pressed, recordedEdges) {
     if (!Number.isInteger(pressed) || pressed < 0 || pressed > 127 ||
         (!recordedEdges && (pressed & controls.throttle) && (pressed & controls.brake))) {
@@ -260,11 +272,13 @@ export class Race {
       const edges = recordedEdges ?? controlBindings.filter(([bit]) => changed & bit)
         .map(([bit, action]) => ({ action, down: Boolean(pressed & bit) }));
       this.runtime?.traps?.escapeInput(edges, true);
-      this.input.dispatch(edges, effect => {
+      this.input.dispatch(this.techniques?.edges(edges) ?? edges, effect => {
+        const details = this.techniques?.commandStart(effect, this.kart.runtime);
         const boost = this.startBoost && this.ticks * tickMs <= 100 &&
           (effect.kind === 'forward-down' || effect.kind === 'forward-up');
         if (boost && this.physics === legacyPhysics) this.kart.startRaceBooster();
         this.kart.handleDrivingCommand(effect, this.input.snapshot());
+        this.techniques?.commandEnd(effect, details, this.kart.runtime);
         if (boost && this.physics === originalPhysics) this.kart.startRaceBooster();
       });
       this.pressed = pressed;
@@ -277,6 +291,7 @@ export class Race {
       advanceCheckpointReset(this.resetStage, this.now, { advanceState: advanceReset, kartVisible });
     }
     const frame = this.coordinator.run(this.now, this.input.snapshot());
+    if (this.kart.runtime.collisionMotionHit) this.lastWallTick = this.ticks;
     if (this.kart.state.drifting) this.telemetry.driftMs += tickMs;
     if (this.kart.state.boostTime > 0 && this.kart.runtime.physicsState !== 1) this.telemetry.nitroMs += tickMs;
     if (!instant && this.kart.runtime.instantAccelerationActive) this.telemetry.instantStarts += 1;
@@ -300,6 +315,7 @@ export class Race {
     }
     // KartSim 首次过起跑线记为 lap 1，跑完规定圈数后 lap 才超过 lapTarget。
     this.finished = frame.route.lap > this.lapTarget;
+    this.techniques?.step();
     const state = this.state();
     this.onStep?.(state);
     return state;
@@ -330,14 +346,14 @@ export class Race {
     return [angle / Math.PI, bend / Math.PI, speed / 300, cruise / 200];
   }
 
-  fullObservation(extended = false) {
+  fullObservation(extended = false, detailed = false, decisionTicks = 4, technique = this.techniqueObservation) {
     const { position, forward } = this.kart.body;
     const values = [
       this.kart.displaySpeedKmh() / 300, this.kart.mainGaugeRatio(),
       this.kart.timeAttackSpeedSlots().filter(slot => slot !== -1).length / 3,
       Number(Boolean(this.pressed & controls.drift)),
     ];
-    for (const distance of [4, 12, 25, 50]) {
+    for (const distance of lookAheadDistances) {
       const sample = this.track.sampleRoute(this.kart, distance);
       if (!sample.sampled) {
         values.push(0, 0);
@@ -352,23 +368,43 @@ export class Race {
       );
     }
     if (extended) {
-      let section = this.track.getRouteState(this.kart).section;
-      for (let i = 0; i < 5; ++i) {
-        section = this.road.sections[section]?.outgoing[0]?.section;
+      const route = this.track.getRouteState(this.kart);
+      const gates = detailed ? [] : null;
+      let section = route.section;
+      for (let i = 0; i < observationGateCount; ++i) {
+        const edge = this.road.sections[section]?.outgoing[0];
+        section = edge?.section;
         const gate = this.road.sections[section]?.frames[0]?.position;
+        gates?.push(gate && { position: gate, normal: edge.gate.normal });
         if (!gate) { values.push(0, 0); continue; }
         const x = gate.x - position.x;
         const z = gate.z - position.z;
         values.push((forward.x * x + forward.z * z) / 100, (forward.z * x - forward.x * z) / 100);
       }
       const origin = { ...position, y: position.y + 0.5 };
-      for (const angle of [-0.8, -0.4, 0, 0.4, 0.8]) {
+      for (const angle of shortRayAngles) {
         const cos = Math.cos(angle);
         const sin = Math.sin(angle);
         const movement = { x: 20 * (forward.x * cos + forward.z * sin), y: 0,
           z: 20 * (forward.z * cos - forward.x * sin) };
         const hit = this.track.rayQuery(origin, movement, true);
         values.push(hit ? Math.min(1, Math.hypot(hit.point.x - origin.x, hit.point.z - origin.z) / 20) : 1);
+      }
+      if (detailed) {
+        const steer = this.pressed & (controls.left | controls.right);
+        const previousSteer = [0, -1, 1, -2 * this.input.rawSteer][steer];
+        appendDetailedObservation(values, this, route, gates, {
+          steer: previousSteer,
+          pedals: Number(Boolean(this.pressed & controls.throttle)) - Number(Boolean(this.pressed & controls.brake)),
+          nitro: Number(Boolean(this.pressed & controls.boost)),
+          instant: Number(Boolean(this.pressed & controls.instant)),
+          startWindow: this.startBoost && !this.practice && this.ticks * tickMs <= 100,
+        }, decisionTicks);
+        if (technique) {
+          if (!this.techniques && this.ticks === 0) this.techniques = new TechniqueAnalysis(this, undefined, true, false);
+          if (!this.techniques) throw new Error('技巧观测须从赛局重置时开始采样。');
+          values.push(...this.techniques.observation());
+        }
       }
     }
     return values;

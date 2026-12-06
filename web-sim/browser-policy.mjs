@@ -1,5 +1,6 @@
 import { InferenceSession, Tensor, env } from 'onnxruntime-web/wasm';
 import { kartId, trackId } from './kartsim.mjs';
+import { observationFields } from './observations.mjs';
 
 env.wasm.numThreads = 1;
 env.wasm.wasmPaths = '/api/ort/';
@@ -17,7 +18,10 @@ export async function loadPolicy(base, expectedTrack = trackId, expectedKart = k
   }
   const dimensions = metadata.observationSize ?? (full ? 12 : 4);
   const heads = metadata.actionHeads;
-  if (!(full ? [12, 27] : [4]).includes(dimensions) ||
+  const detailedSettings = { extendedObservation: true, detailedObservation: true };
+  const technique = full && dimensions === observationFields(true, { ...detailedSettings, techniqueObservation: true }).length;
+  const detailed = technique || (full && dimensions === observationFields(true, detailedSettings).length);
+  if (!(full ? dimensions === 12 || dimensions === 27 || detailed : dimensions === 4) ||
       (heads && (!full || JSON.stringify(heads) !== '[4,3,2,2,2]'))) throw new Error('模型的观察或动作头不受支持。');
   const generation = response.headers.get('X-PPKDC-Publication');
   const source = base + '/policy.onnx' + (generation ? '?generation=' + encodeURIComponent(generation) : '');
@@ -56,7 +60,8 @@ export async function loadPolicy(base, expectedTrack = trackId, expectedKart = k
     await session.release();
     throw error;
   }
-  const observationOf = (race, cruise) => full ? race.fullObservation(dimensions === 27) : race.observation(cruise);
+  const observationOf = (race, cruise) => full ? race.fullObservation(dimensions > 12, detailed, metadata.ticksPerAction, technique)
+    : race.observation(cruise);
   function drive(race, action, cruise) {
     if (!full) return race.followCourse(metadata.offsets[action], cruise);
     if (!heads) return race.step(metadata.actions[action]);
