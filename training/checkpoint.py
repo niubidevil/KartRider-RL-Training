@@ -17,7 +17,7 @@ from training_metrics import MeasuredPPO as PPO
 from publication import replace_json
 import torch
 
-from environment import DEFAULT_KART, DEFAULT_TRACK, GAME_REVISION
+from environment import DEFAULT_KART, DEFAULT_TRACK, GAME_REVISION, LEGACY_GAME_REVISION
 from settings import saved_settings
 
 FORMAT = 2
@@ -172,9 +172,11 @@ def restore_checkpoint(path, vector_env, environment, device="cpu"):
             model = restore_shared_policy(archive, metadata, vector_env, device)
         else:
             model = PPO.load(BytesIO(archive.read("policy.zip")), env=vector_env, device=device, force_reset=False)
-    observation = environment.restore(metadata["environment"])
     c = metadata["config"]
-    for key, actual in (("gameRevision", GAME_REVISION), ("trackHash", identity_environment.track_hash),
+    if c.get("gameRevision", LEGACY_GAME_REVISION) != GAME_REVISION:
+        raise ValueError("Checkpoint game version differs from the active simulator.")
+    observation = environment.restore(metadata["environment"])
+    for key, actual in (("trackHash", identity_environment.track_hash),
                         ("kartHash", identity_environment.kart_hash)):
         if c.get(key, actual) != actual:
             raise ValueError("Checkpoint game version or installed track/vehicle content differs.")

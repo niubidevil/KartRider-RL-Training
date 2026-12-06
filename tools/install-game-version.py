@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from zipfile import ZipFile
 
@@ -20,21 +20,11 @@ VERSIONS = RUNTIME / "game-versions"
 DOWNLOAD_LIMIT = 640 * 1024 * 1024
 INSTALL_LIMIT = 768 * 1024 * 1024
 RANGE_SIZE = 8 * 1024 * 1024
-RELEASE_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com",
-                 "github-releases.githubusercontent.com"}
 
 
-class ReleaseRedirect(HTTPRedirectHandler):
+class NoAssetRedirect(HTTPRedirectHandler):
     def redirect_request(self, request, response, code, message, headers, newurl):
-        target = urlsplit(newurl)
-        if (urlsplit(request.full_url).netloc != "github.com" or target.scheme != "https" or
-                target.netloc not in RELEASE_HOSTS):
-            raise ValueError("GitHub Release 返回了无效的资源重定向。")
-        if target.netloc == "release-assets.githubusercontent.com" and request.has_header("Range"):
-            # Keep different byte ranges distinct in intermediary caches, also after the redirect.
-            span = request.get_header("Range").removeprefix("bytes=")
-            newurl = target._replace(query=(target.query + "&" if target.query else "") + "range=" + span).geturl()
-        return super().redirect_request(request, response, code, message, headers, newurl)
+        raise ValueError("KartSim 上游资源返回了意外的重定向。")
 
 
 def node_binary():
@@ -62,7 +52,7 @@ def unpack(archive, revision, output):
             if not entry.filename.startswith(prefix) or entry.is_dir():
                 continue
             name = entry.filename[len(prefix):]
-            if not name.startswith(("client/", "mirror/__p3553/", "mirror/assets/")):
+            if not name.startswith(("client/", "mirror/")) or name.startswith("mirror/p3553/"):
                 continue
             relative = PurePosixPath(name)
             windows = PureWindowsPath(name)
@@ -121,29 +111,14 @@ def prepare_dependencies(node, output):
 def probe_requests(revision, asset):
     name = asset["name"]
     size = asset["size"]
-    index = json.loads((ROOT / "tools/p3553-release-index.json").read_text(encoding="utf-8"))
-    entry = index["files"].get(name)
-    if entry and entry[:2] == [asset["sha256"], asset["size"]]:
-        _, size, pack, offset = entry
-        total = index["packs"][pack]
-        if type(offset) is not int or type(total) is not int or offset < 0 or size <= 0 or offset + size > total:
-            raise ValueError("项目资源分包索引无效。")
-        base = json.loads((ROOT / "tools/downloads.json").read_text(encoding="utf-8"))["p3553"]["releaseBase"]
-        url = f"{base}{quote(index['release'], safe='')}/{quote(pack, safe='')}"
-        packed = True
-    else:
-        url = f"https://media.githubusercontent.com/media/kbl13350/KartSim/{revision}/mirror/p3553/{quote(name, safe='')}"
-        if size <= RANGE_SIZE:
-            yield Request(url), None, size
-            return
-        offset, total = 0, size
-        packed = False
-    for consumed in range(0, size, RANGE_SIZE):
-        count = min(RANGE_SIZE, size - consumed)
-        start = offset + consumed
+    url = f"https://media.githubusercontent.com/media/kbl13350/KartSim/{revision}/mirror/p3553/{quote(name, safe='')}"
+    if size <= RANGE_SIZE:
+        yield Request(url), None, size
+        return
+    for start in range(0, size, RANGE_SIZE):
+        count = min(RANGE_SIZE, size - start)
         span = f"{start}-{start + count - 1}"
-        address = f"{url}?range={span}" if packed else url
-        yield Request(address, headers={"Range": "bytes=" + span}), f"bytes {span}/{total}", count
+        yield Request(f"{url}?range={span}", headers={"Range": "bytes=" + span}), f"bytes {span}/{size}", count
 
 
 def ensure_probe_asset(revision, output, name):
@@ -155,7 +130,7 @@ def ensure_probe_asset(revision, output, name):
         with target.open("rb") as content:
             if file_digest(content, "sha256").hexdigest() == known["sha256"]:
                 return
-    opener = build_opener(ReleaseRedirect())
+    opener = build_opener(NoAssetRedirect())
     with TemporaryDirectory(dir=target.parent) as staging:
         temporary = Path(staging) / "download.part"
         digest = sha256()
@@ -183,13 +158,10 @@ def probe(node, revision, output):
     args = [node, "--no-warnings", "--import", (client / "src/physics/node-raw-test-hook.mjs").as_uri(),
             "--import", (client / "node_modules/tsx/dist/loader.mjs").as_uri()]
     ensure_probe_asset(revision, output, "track_common.rho")
+    ensure_probe_asset(revision, output, "track_village_R01.rho")
     metadata = [*args, str(ROOT / "web-sim/install-probe.mjs")]
     detection = subprocess.run(metadata, cwd=ROOT, env=runtime, text=True, encoding="utf-8",
                                capture_output=True, timeout=45)
-    if detection.returncode and "当前版本没有可用于验证的地图" in detection.stderr:
-        ensure_probe_asset(revision, output, "track_village_R01.rho")
-        detection = subprocess.run(metadata, cwd=ROOT, env=runtime, text=True, encoding="utf-8",
-                                   capture_output=True, timeout=45)
     if detection.returncode:
         raise ValueError("无法读取该游戏版本的赛制和资源。\n" + detection.stderr.strip())
     selection = json.loads(detection.stdout)
@@ -211,8 +183,11 @@ def install(revision, supplied=None):
     node = node_binary()
     if not node:
         raise ValueError("请先准备项目的 Node.js。")
+    kartsim = json.loads((ROOT / "tools/downloads.json").read_text(encoding="utf-8"))["kartsim"]
+    expected = kartsim["defaultSha256"] if revision == kartsim["defaultCommit"] else None
     if target.exists():
-        if (target / ".ppkdc-compatible").is_file():
+        marker = target / ".ppkdc-compatible"
+        if marker.is_file() and (expected is None or marker.read_text(encoding="ascii") == expected):
             probe(node, revision, target)
             return
         raise FileExistsError("该版本安装目录已存在，但缺少兼容记录。")
@@ -222,15 +197,15 @@ def install(revision, supplied=None):
         source = supplied or area / "download.zip"
         if supplied is None:
             fetch(revision, source)
+        with source.open("rb") as handle:
+            digest = file_digest(handle, "sha256").hexdigest()
+        if expected is not None and digest != expected:
+            raise ValueError("默认 KartSim 源码包的 SHA-256 与项目清单不符。")
         unpack(source, revision, output)
         use_available_assets(output)
         prepare_dependencies(node, output)
         probe(node, revision, output)
-        digest = sha256()
-        with source.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(chunk)
-        (output / ".ppkdc-compatible").write_text(digest.hexdigest(), encoding="ascii")
+        (output / ".ppkdc-compatible").write_text(digest, encoding="ascii")
         output.rename(target)
 
 

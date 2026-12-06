@@ -30,8 +30,9 @@ import { gameFiles } from './serve-game-files.mjs';
 import { publishedFile, publishedState } from './publication.mjs';
 import { validatePolicyBundle } from './protocol.mjs';
 import { gameRevision, gameRoot, listGameVersions, registerGameImports, requestedGameVersion,
-  requestedRevision, resolveGameImport, validRevision } from './game-version.mjs';
+  requestedRevision, isGameVersionReady, resolveGameImport, validRevision } from './game-version.mjs';
 
+if (!isGameVersionReady()) throw new Error('所选 KartSim 游戏版本尚未准备好，请启动环境准备页。');
 await prepareTrackRuntime();
 registerGameImports();
 await import(pathToFileURL(join(gameRoot, 'client/src/physics/node-raw-test-hook.mjs')).href);

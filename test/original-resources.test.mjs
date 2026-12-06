@@ -6,50 +6,35 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { assetSource, inspectOriginalResources, upstreamAssetBytes } from '../web-sim/original-resources.mjs';
 import { downloadAssetFiles } from '../tools/download-kartsim-assets.mjs';
-import releaseIndex from '../tools/p3553-release-index.json' with { type: 'json' };
 
-test('release routing matches the selected manifest, including across game revisions', () => {
+test('resource downloads use the selected upstream revision even for previously packaged files', () => {
   const name = 'track_village_R01.rho';
-  const [sha256, size, pack, offset] = releaseIndex.files[name];
-  const file = { name, sha256, size };
+  const file = { name, sha256: 'ed75a7e8f9a5161c8e098d8c5aa8b4a3919183ce06e5825a8ca5188a80bc7a64', size: 1329408 };
   const revision = '2'.repeat(40);
-  const source = assetSource(file, revision, {});
-  assert.ok(source.url.startsWith('https://github.com/niubidevil/KartRider-RL-Training/releases/download/'));
-  assert.ok(source.url.endsWith('/' + releaseIndex.release + '/' + pack));
-  assert.equal(source.offset, offset);
-  assert.equal(source.total, releaseIndex.packs[pack]);
   const original = 'https://media.githubusercontent.com/media/kbl13350/KartSim/' + revision + '/mirror/p3553/' + name;
-  assert.equal(assetSource({ ...file, sha256: '1'.repeat(64) }, revision, {}).url, original);
-  assert.equal(assetSource({ ...file, size: size + 1 }, revision, {}).url, original);
+  assert.deepEqual(assetSource(file, revision, {}), { url: original, total: file.size });
+  assert.equal(assetSource(file, '3'.repeat(40), {}).url, original.replace(revision, '3'.repeat(40)));
   assert.equal(assetSource(file, revision, { PPKDC_ASSET_GITHUB: 'owner/override', PPKDC_ASSET_GITHUB_REF: 'r1' }).url,
     'https://media.githubusercontent.com/media/owner/override/r1/mirror/p3553/' + name);
 });
 
-const packUrl = 'https://github.com/niubidevil/KartRider-RL-Training/releases/download/test/fixture.zip';
-const cdnUrl = 'https://release-assets.githubusercontent.com/fixture?sig=test';
+const upstream = 'https://media.githubusercontent.com/media/kbl13350/KartSim/' + 'a'.repeat(40) + '/mirror/p3553/';
 const fileOf = (name, data) => ({ name, size: data.length, sha256: createHash('sha256').update(data).digest('hex') });
 
-test('one missing file is fetched using the exact range and verified before replacing the destination', async t => {
+test('one missing file is verified before replacing the destination and never follows redirects', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ppkdc-range-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const file = { ...fileOf('small.rho', Buffer.from('abc')), source: { url: packUrl, offset: 41, total: 103 } };
+  const file = { ...fileOf('small.rho', Buffer.from('abc')), source: { url: upstream + 'small.rho', total: 3 } };
   let mode = 'ok';
   t.mock.method(globalThis, 'fetch', async (address, options) => {
-    assert.equal(options.headers.Range, 'bytes=41-43');
-    assert.equal(address.searchParams.get('range'), '41-43');
-    if (address.host === 'github.com') {
-      assert.equal(options.redirect, 'manual');
-      return new Response(null, { status: 302, headers: { location: mode === 'unsafe' ? 'https://example.org' : cdnUrl } });
-    }
-    assert.equal(address.host, 'release-assets.githubusercontent.com');
-    assert.equal(address.searchParams.get('sig'), 'test');
+    assert.equal(options.headers.Range, undefined);
+    assert.equal(address.href, upstream + 'small.rho');
     assert.equal(options.redirect, 'error');
-    return new Response(mode === 'corrupt' ? 'bad' : 'abc', {
-      status: 206, headers: { 'content-range': 'bytes 41-43/' + (mode === 'wrong size' ? '104' : '103') },
-    });
+    if (mode === 'redirect') return new Response(null, { status: 302, headers: { location: 'https://example.org' } });
+    return new Response(mode === 'corrupt' ? 'bad' : mode === 'wrong size' ? 'abcd' : 'abc');
   });
   assert.deepEqual(await downloadAssetFiles(directory, [file]), { downloaded: 1, failures: [] });
-  for (mode of ['corrupt', 'wrong size', 'unsafe']) {
+  for (mode of ['corrupt', 'wrong size', 'redirect']) {
     const result = await downloadAssetFiles(directory, [file]);
     assert.equal(result.downloaded, 0);
     assert.deepEqual(result.failures.map(item => item.name), [file.name]);
@@ -58,31 +43,31 @@ test('one missing file is fetched using the exact range and verified before repl
   }
 });
 
-test('a fresh setup fetches one complete pack and checks every extracted file', async t => {
+test('downloads verify each upstream file independently', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ppkdc-pack-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const payload = Buffer.from('--first--second--');
-  const files = [['first.rho', 'first', 2], ['second.rho', 'second', 9]].map(([name, data, offset]) =>
-    ({ ...fileOf(name, Buffer.from(data)), source: { url: packUrl, offset, total: payload.length } }));
-  const request = t.mock.method(globalThis, 'fetch', async (_address, options) => {
+  const files = [['first.rho', 'first'], ['second.rho', 'second']].map(([name, data]) =>
+    ({ ...fileOf(name, Buffer.from(data)), source: { url: upstream + name, total: data.length } }));
+  let first = 'first';
+  const request = t.mock.method(globalThis, 'fetch', async (address, options) => {
     assert.equal(options.headers.Range, undefined);
-    return new Response(payload);
+    return new Response(address.pathname.endsWith('/first.rho') ? first : 'second');
   });
   assert.deepEqual(await downloadAssetFiles(directory, files), { downloaded: 2, failures: [] });
-  assert.equal(request.mock.callCount(), 1);
+  assert.equal(request.mock.callCount(), 2);
   assert.deepEqual((await readdir(directory)).sort(), files.map(file => file.name));
   assert.equal(await readFile(join(directory, 'second.rho'), 'utf8'), 'second');
-  payload[2] ^= 1;
+  first = 'wrong';
   const retry = await downloadAssetFiles(directory, files);
   assert.equal(retry.downloaded, 1);
   assert.deepEqual(retry.failures.map(file => file.name), ['first.rho']);
   assert.equal(await readFile(join(directory, 'first.rho'), 'utf8'), 'first');
 });
 
-test('a large file uses successive pack offsets and distinct request URLs', async t => {
+test('a large upstream file uses successive ranges and distinct request URLs', async t => {
   const chunk = 8 * 1024 ** 2;
   const file = { name: 'large.rho', size: chunk + 2 };
-  const source = { url: packUrl, offset: 100, total: chunk + 400 };
+  const source = { url: upstream + file.name, total: file.size };
   const ranges = [];
   t.mock.method(globalThis, 'fetch', async (address, options) => {
     const range = options.headers.Range.slice(6);
@@ -96,7 +81,7 @@ test('a large file uses successive pack offsets and distinct request URLs', asyn
   let size = 0;
   for await (const bytes of upstreamAssetBytes(file, source)) size += bytes.length;
   assert.equal(size, file.size);
-  assert.deepEqual(ranges, ['100-' + (chunk + 99), (chunk + 100) + '-' + (chunk + 101)]);
+  assert.deepEqual(ranges, ['0-' + (chunk - 1), chunk + '-' + (chunk + 1)]);
 });
 
 test('the original-resource check reports LFS pointers, missing files and corrupt payloads', async t => {

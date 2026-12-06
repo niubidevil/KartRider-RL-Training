@@ -17,6 +17,7 @@ let launchError;
 const styles = await readFile(join(root, 'web', 'style.css'), 'utf8');
 const page = await readFile(join(root, 'web', 'setup.html'), 'utf8');
 const downloads = await readFile(join(root, 'tools', 'downloads.json'), 'utf8');
+const inspectSetup = () => inspectEnvironment(root, python, port, { setup: true });
 
 function respond(response, code, type, text) {
   response.writeHead(code, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -44,7 +45,7 @@ const server = createServer(async (request, response) => {
     if (request.method === 'GET' && request.url === '/style.css') return respond(response, 200, 'text/css', styles);
     if (request.method === 'GET' && request.url === '/api/download-list') return respond(response, 200, 'application/json', downloads);
     if (request.method === 'GET' && request.url === '/api/doctor') {
-      const [environment, state] = await Promise.all([inspectEnvironment(root, python, port), trainerState()]);
+      const [environment, state] = await Promise.all([inspectSetup(), trainerState()]);
       const detail = state === 'running' ? '训练台已就绪' : state === 'free' ? '端口可用' : '被其他服务占用或未响应';
       environment.checks.push({ name: '训练台端口', ready: state !== 'occupied', detail: `${trainerPort} · ${detail}`,
         repair: state === 'occupied' ? '启动前设置 PPKDC_PORT 为可用端口' : undefined });
@@ -58,8 +59,8 @@ const server = createServer(async (request, response) => {
       if (setup.status?.running) return json(409, { error: '等待当前准备操作结束。' });
       launchError = undefined;
       if (request.url === '/api/repair/start') {
-        const report = await inspectEnvironment(root, python, port);
-        if (!report.checks.find(row => row.name === '仿真与推理依赖')?.ready) {
+        const report = await inspectSetup();
+        if (report.readiness.missing.some(name => ['KartSim 游戏端', '仿真与推理依赖'].includes(name))) {
           return json(409, { error: '请先准备 KartSim 游戏端和网页依赖。' });
         }
         const state = await trainerState();
@@ -77,7 +78,7 @@ const server = createServer(async (request, response) => {
       void setup.start(async context => {
         const { prepare, log } = context;
         if (component === 'all' || component === 'python') {
-          const report = await inspectEnvironment(root, python, port);
+          const report = await inspectSetup();
           const needsWeb = component === 'all' && report.readiness.missing.some(name =>
             ['KartSim 游戏端', '多图车训练资源', '仿真与推理依赖'].includes(name));
           if ((needsWeb || report.readiness.missing.includes('Python 与 PPO')) && await trainerState() === 'running') {
@@ -89,7 +90,7 @@ const server = createServer(async (request, response) => {
           }
           await configureTrainingPython(root, python, report, context);
           if (component === 'all') {
-            const after = await inspectEnvironment(root, python, port);
+            const after = await inspectSetup();
             if (!after.readiness.ready) throw new Error('仍有项目未就绪 · ' + after.readiness.missing.join('、'));
             log('训练环境已就绪。');
           }

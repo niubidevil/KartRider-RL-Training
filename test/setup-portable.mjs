@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createReadStream, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -17,6 +17,8 @@ const setupPort = Number(process.env.PPKDC_TEST_SETUP_PORT ?? 8878);
 const pythonBase = process.env.PPKDC_TEST_SETUP_PYTHON_BASE;
 const integrationPython = process.env.PPKDC_TEST_INTEGRATION_PYTHON;
 const oldArchive = process.env.PPKDC_TEST_OLD_ARCHIVE;
+const defaultArchive = process.env.PPKDC_TEST_DEFAULT_ARCHIVE;
+const { kartsim } = JSON.parse(await readFile('tools/downloads.json', 'utf8'));
 const system = join(process.env.SystemRoot, 'System32');
 const other = createServer((_, response) => {
   response.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
@@ -36,11 +38,16 @@ try {
     ...(existsSync(join(runtime, 'npm-cache'))
       ? [cp(join(runtime, 'npm-cache'), join(directory, '.runtime', 'npm-cache'), { recursive: true })] : []),
   ]);
+  if (defaultArchive) {
+    const cache = join(directory, '.runtime/downloads');
+    await mkdir(cache);
+    await copyFile(defaultArchive, join(cache, 'KartSim-' + kartsim.defaultCommit + '.zip'));
+  }
   other.listen(0, '127.0.0.1');
   await once(other, 'listening');
   const env = { ...process.env, PATH: [system, join(system, 'WindowsPowerShell', 'v1.0')].join(';'),
     PPKDC_SETUP_PORT: String(setupPort), PPKDC_PORT: String(other.address().port),
-    PPKDC_SETUP_PYTHON: pythonBase ?? join(directory, 'no-python.exe') };
+    PPKDC_SETUP_PYTHON: pythonBase ?? join(runtime, 'python/Scripts/python.exe') };
   delete env.PPKDC_PYTHON;
   delete env.PPKDC_STATE_DIR;
   delete env.PPKDC_TUNING_DIR;
@@ -100,7 +107,8 @@ try {
   assert.deepEqual(await (await post('/api/migration/activate')).json(), { migrationHeld: false });
   assert.equal(existsSync(hold), false);
   assert.equal((await fetch(trainer + '/api/track/container')).headers.get('content-length'), '1329408');
-  const installed = join(directory, '.runtime/KartSim-main/mirror/p3553');
+  const game = join(directory, '.runtime/game-versions', kartsim.defaultCommit);
+  const installed = join(game, 'mirror/p3553');
   const source = join(runtime, 'KartSim-main/mirror/p3553');
   const catalogBefore = await fetch(trainer + '/api/catalog').then(response => response.json());
   const originalChoices = catalogBefore.tracks.filter(row => !row.reason);
@@ -148,7 +156,7 @@ try {
     await edit('disable', row.id).then(async response => assert.equal(response.status, 200, await response.text()));
   }
   for (const name of practice.files) assert.equal(existsSync(join(installed, name)), false, name);
-  assert.match(await readFile(join(directory, '.runtime/KartSim-main/ppkdc-assets/registry.json'), 'utf8'), /village_I01/);
+  assert.match(await readFile(join(game, 'ppkdc-assets/registry.json'), 'utf8'), /village_I01/);
   if (integrationPython) {
     const node = join(directory, '.runtime/node/node.exe');
     const exec = promisify(execFile);
@@ -172,6 +180,7 @@ try {
     await edit('enable', 373, 'vehicles').then(async response => assert.equal(response.status, 200, await response.text()));
     if (oldArchive) {
       const old = integrationEnv.PPKDC_TEST_OLD_REVISION ?? '7ce5250e1653f60748a7ea70b686b373db5b4a84';
+      integrationEnv.PPKDC_TEST_OLD_REVISION = old;
       await invoke(integrationPython, ['tools/install-game-version.py', old, oldArchive]);
       console.log((await invoke(node, ['test/game-versions.mjs'])).stdout.trim());
     }
@@ -179,7 +188,7 @@ try {
     console.log((await invoke(node, ['test/live-game.mjs'])).stdout.trim());
   }
   console.log('Portable Node booted a clean workspace, handled port conflicts and repaired web dependencies.' +
-    (pythonBase ? ' Python/PPO was installed and passed the CPU probe.' : ' Web service started without Python.'));
+    (pythonBase ? ' Python/PPO was installed and passed the CPU probe.' : ' Web service started without a local PPO environment.'));
 } finally {
   if (other.listening) await new Promise(resolve => other.close(resolve));
   if (launcher?.exitCode === null && launcher.pid) {

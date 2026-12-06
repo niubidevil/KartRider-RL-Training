@@ -4,6 +4,7 @@ import json
 from itertools import product
 import os
 from pathlib import Path
+import re
 import subprocess
 
 import gymnasium as gym
@@ -12,8 +13,25 @@ from curriculum import practice_for
 from settings import DEFAULTS, validated
 
 ROOT = Path(__file__).resolve().parents[1]
-CLIENT = Path(os.environ.get("PPKDC_GAME_ROOT", ROOT / ".runtime" / "KartSim-main")) / "client"
-GAME_REVISION = os.environ.get("PPKDC_GAME_REVISION", "b506105df7f7891520296afed2d97b8eb62cf06d")
+KARTSIM = json.loads((ROOT / "tools/downloads.json").read_text(encoding="utf-8"))["kartsim"]
+LEGACY_GAME_REVISION = KARTSIM["commit"]
+
+
+def selected_game_revision():
+    if revision := os.environ.get("PPKDC_GAME_REVISION"):
+        return revision
+    preference = Path(os.environ.get("PPKDC_GAME_VERSION_FILE", ROOT / ".runtime/game-version.json"))
+    try:
+        saved = json.loads(preference.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        saved = None
+    revision = saved.get("revision") if isinstance(saved, dict) else None
+    return revision if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision) else KARTSIM["defaultCommit"]
+
+
+GAME_REVISION = selected_game_revision()
+GAME_DIRECTORY = ROOT / ".runtime" / ("KartSim-main" if GAME_REVISION == LEGACY_GAME_REVISION else f"game-versions/{GAME_REVISION}")
+CLIENT = Path(os.environ.get("PPKDC_GAME_ROOT", GAME_DIRECTORY)) / "client"
 DEFAULT_TRACK = "village_R01"
 DEFAULT_KART = 373
 OFFSETS = (-15, 0, 12, 25, 40)

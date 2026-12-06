@@ -15,7 +15,10 @@
     "venv": ".runtime/python"
   },
   "kartsim": {
+    "repository": "kbl13350/KartSim",
     "commit": "b506105df7f7891520296afed2d97b8eb62cf06d",
+    "defaultCommit": "ca6a07c4fe339ae5a246e22d3d402529b46de387",
+    "defaultSha256": "b6b506e0c70d85e5f49023c15678b277d19bb02578c234e372c5b79e0b9b1df3",
     "url": "https://codeload.github.com/kbl13350/KartSim/zip/b506105df7f7891520296afed2d97b8eb62cf06d",
     "sha256": "03fb5766213a3156a2e49997b11a2388d82d565565f3e9f6c8eade2957106ab8",
     "referenceSha256": "4d4c2f074c3a2c2031cc572eaa7b8222168e96d7cf3feacd9c263c4db2412e4f",
@@ -28,10 +31,6 @@
     "target": "参考资料/Launcher_V2-main.zip"
   },
   "p3553": {
-    "releaseBase": "https://github.com/niubidevil/KartRider-RL-Training/releases/download/",
-    "releasePage": "https://github.com/niubidevil/KartRider-RL-Training/releases/tag/p3553-51cf8d8b",
-    "releaseIndex": "https://raw.githubusercontent.com/niubidevil/KartRider-RL-Training/refs/tags/p3553-51cf8d8b/tools/p3553-release-index.json",
-    "urlBase": "https://media.githubusercontent.com/media/kbl13350/KartSim/b506105df7f7891520296afed2d97b8eb62cf06d/mirror/p3553/",
     "manifest": "__p3553/resources",
     "manifestSha256": "6db458ab24c29a716a693c65392734ab1e073bf8478f5bbdb83a27f1f04c2bb3",
     "manifestRevision": "51cf8d8bfa3d5898d368c4cb693c671e57b3ae86388e4070e67cce2ada693aa2",

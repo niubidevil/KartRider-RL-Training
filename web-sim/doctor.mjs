@@ -6,14 +6,18 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { inspectOriginalResources } from './original-resources.mjs';
 import { raceCatalog } from './race-catalog.mjs';
-import { gameRevision, gameRoot } from './game-version.mjs';
+import { directoryOf, gameRevision, gameRoot, isGameVersionReady, requestedRevision } from './game-version.mjs';
+import { pinnedGameRevision } from './recording-format.mjs';
+import downloads from '../tools/downloads.json' with { type: 'json' };
 
 const execute = promisify(execFile);
 
-export async function inspectEnvironment(root, python, port) {
+export async function inspectEnvironment(root, python, port, { setup = false } = {}) {
   const runtime = join(root, '.runtime');
-  const client = join(gameRoot, 'client');
-  const mirror = join(gameRoot, 'mirror');
+  const revision = setup ? process.env.PPKDC_GAME_REVISION ?? requestedRevision() : gameRevision;
+  const selectedRoot = setup ? directoryOf(revision) : gameRoot;
+  const client = join(selectedRoot, 'client');
+  const mirror = join(selectedRoot, 'mirror');
   const row = (name, ready, detail, repair) => ({ name, ready, detail, repair });
   async function gameRuntime() {
     const portable = join(runtime, 'game-dotnet', 'dotnet.exe');
@@ -50,7 +54,7 @@ export async function inspectEnvironment(root, python, port) {
       return row('Python 与 PPO', false, '缺少可运行的 Python 或训练依赖。', 'tools/prepare-training.ps1');
     }
   }
-  const [training, original, storage, localGame] = await Promise.all([
+  const [training, original, storage, localGame, defaultAsset] = await Promise.all([
     dependencies(),
     inspectOriginalResources(mirror).catch(() => null),
     (async () => {
@@ -66,24 +70,26 @@ export async function inspectEnvironment(root, python, port) {
       }
     })(),
     gameRuntime(),
+    setup ? inspectOriginalResources(mirror, { only: downloads.p3553.defaultFile }).catch(() => null) : null,
   ]);
   const catalogReady = existsSync(join(mirror, '__p3553', 'archive-index')) && existsSync(join(mirror, '__p3553', 'resources'));
-  const { tracks, vehicles } = catalogReady ? raceCatalog() : { tracks: [], vehicles: [] };
+  const { tracks, vehicles } = catalogReady && !setup ? raceCatalog() : { tracks: [], vehicles: [] };
   const readyTracks = tracks.filter(track => !track.reason).length;
   const missingTracks = tracks.filter(track => track.reason?.startsWith('缺失或大小异常')).length;
   const readyVehicles = vehicles.filter(kart => !kart.reason).length;
   const checks = [
     row('Node.js', Number(process.versions.node.split('.')[0]) >= 24, process.version),
     row('控制台端口', true, '127.0.0.1:' + port + ' 已响应'),
-    row('KartSim 游戏端', existsSync(join(client, 'src', 'generated', 'vehicle.js')) && existsSync(join(client, 'index.html')),
-      gameRevision, 'tools/prepare-web.ps1'),
-    row('多图车训练资源', readyTracks > 0 && readyVehicles > 0,
-      `${readyTracks}/${tracks.length} 张赛道 · ${readyVehicles}/${vehicles.length} 款车可选 · ${missingTracks} 项缺少本地容器`,
-      readyTracks === 0 ? '在资源管理中下载或导入所需地图。' : null),
+    row('KartSim 游戏端', isGameVersionReady(revision), revision, 'tools/prepare-web.ps1'),
+    setup ? row('多图车训练资源', defaultAsset?.ready === 1, original ? `${original.ready}/${original.total} 个本机容器` : '资源尚未准备')
+      : row('多图车训练资源', readyTracks > 0 && readyVehicles > 0,
+        `${readyTracks}/${tracks.length} 张赛道 · ${readyVehicles}/${vehicles.length} 款车可选 · ${missingTracks} 项缺少本地容器`,
+        readyTracks === 0 ? '在资源管理中下载或导入所需地图。' : null),
     row('KartSim 原版 3D 资源', null, original
       ? `原版页面联调用 · ${original.ready}/${original.total} 个文件大小匹配。`
       : '原版页面联调用 · 无法读取 p3553 清单。', 'node tools/check-kartsim-assets.mjs'),
     row('仿真与推理依赖',
+      isGameVersionReady(pinnedGameRevision) &&
       existsSync(join(client, 'node_modules', 'vite', 'dist', 'node', 'index.js')) &&
       existsSync(join(client, 'node_modules', 'tsx', 'dist', 'loader.mjs')) &&
       existsSync(join(client, 'node_modules', 'tsx', 'dist', 'esm', 'api', 'index.mjs')) &&

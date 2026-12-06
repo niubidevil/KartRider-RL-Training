@@ -19,7 +19,7 @@ cd KartRider-RL-Training
 2. On the setup page, choose **一键配置环境** (Configure environment). It fills in missing dependencies and rechecks them when done. When ready, select **启动训练台** (Start dashboard) and open the dashboard link. [Setup page on port 8792](http://127.0.0.1:8792/)
 3. Double-click `start.cmd` again on later visits. The dashboard also offers **设置 → 环境检测 → 一键配置环境** (Settings → Environment check → Configure environment). The full 4.7 GB asset set is optional and can be downloaded separately. [Training dashboard on port 8790](http://127.0.0.1:8790/web/)
 
-The project hosts the pinned p3553 game assets as ZIPs in a GitHub Release. The dashboard can fetch just the containers needed for a track or kart and checks their SHA-256. For offline asset installation, extract the release ZIPs into `.runtime/KartSim-main/mirror/p3553/`. The game assets remain the property of their respective rights holders. [Game asset release](https://github.com/niubidevil/KartRider-RL-Training/releases/tag/p3553-51cf8d8b)
+The default game client is KartSim `ca6a07c`. The dashboard fetches missing p3553 track or kart containers from the selected KartSim commit upstream and verifies their sizes and SHA-256 hashes. For older replays and checkpoints, select their original game version in the dashboard settings and restart. The game assets remain the property of their respective rights holders. [Download and recovery guide, in Chinese](./Docs/迁移下载清单.md)
 
 ## Train your first driver
 

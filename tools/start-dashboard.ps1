@@ -65,9 +65,13 @@ $simulatorFiles = @(
     'web-sim\node_modules\onnxruntime-web\package.json'
 )
 $simulatorReady = !($simulatorFiles | Where-Object { !(Test-Path -LiteralPath (Join-Path $project $_) -PathType Leaf) })
-$entry = if ($Setup -or !$simulatorReady) { 'web-sim/bootstrap.mjs' } else { 'web-sim/server.mjs' }
 Push-Location -LiteralPath $project
 try {
+    if ($simulatorReady -and !$Setup) {
+        & $node.Source --input-type=module -e "import { isGameVersionReady } from './web-sim/game-version.mjs'; process.exitCode = isGameVersionReady() ? 0 : 1;"
+        $simulatorReady = $LASTEXITCODE -eq 0
+    }
+    $entry = if ($Setup -or !$simulatorReady) { 'web-sim/bootstrap.mjs' } else { 'web-sim/server.mjs' }
     if ($OpenBrowser) { & $node.Source 'web-sim/launch-dashboard.mjs' $entry }
     else { & $node.Source $entry }
     exit $LASTEXITCODE

@@ -10,7 +10,6 @@ $plan = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'downloads.json') -Raw
 $runtime = Join-Path $project '.runtime'
 $snapshot = Join-Path $project $plan.kartsim.target
 $mirror = Join-Path $snapshot 'mirror'
-$target = Join-Path $mirror 'p3553'
 $marker = Join-Path $snapshot '.prepared-archive'
 $node = Join-Path (Join-Path $project $plan.node.target) 'node.exe'
 if (!(Test-Path -LiteralPath $node -PathType Leaf)) {
@@ -91,12 +90,6 @@ if (!$prepared) {
 }
 Write-Output 'KartSim 资源清单与索引 SHA-256 已通过校验。'
 
-$arguments = @((Join-Path $PSScriptRoot 'check-kartsim-assets.mjs'))
-if (!$Offline) { $arguments += '--fetch-upstream' }
-if (!$AllAssets) { $arguments += '--default-only' }
-& $node @arguments
-if ($LASTEXITCODE -ne 0) { throw 'p3553 资源缺失、下载失败或完整性校验未通过。' }
-
 foreach ($dependency in $plan.npm) {
     $package = Join-Path $project $dependency.project
     if (!(Check-Hash (Join-Path $package 'package-lock.json') $dependency.lockSha256)) {
@@ -116,4 +109,25 @@ foreach ($dependency in $plan.npm) {
         }
     }
 }
+
+$revision = $plan.kartsim.defaultCommit
+$stamp = Join-Path $runtime "game-versions/$revision/.ppkdc-compatible"
+if (!(Test-Path -LiteralPath $stamp -PathType Leaf) -or
+    (Get-Content -LiteralPath $stamp -Raw -Encoding ASCII) -ne $plan.kartsim.defaultSha256) {
+    $archive = Join-Path $runtime "downloads/KartSim-$revision.zip"
+    if ($Offline -and !(Check-Hash $archive $plan.kartsim.defaultSha256)) {
+        throw '缺少已校验的默认 KartSim 版本源码包，请联网准备。'
+    }
+    $python = & (Join-Path $PSScriptRoot 'prepare-training.ps1') -Python $env:PPKDC_SETUP_PYTHON -InterpreterOnly | Select-Object -Last 1
+    $installArguments = @((Join-Path $PSScriptRoot 'install-game-version.py'), $revision)
+    if (Check-Hash $archive $plan.kartsim.defaultSha256) { $installArguments += $archive }
+    & $python @installArguments
+    if ($LASTEXITCODE -ne 0) { throw '默认 KartSim 游戏端安装或兼容检查失败。' }
+}
+
+$arguments = @((Join-Path $PSScriptRoot 'check-kartsim-assets.mjs'))
+if (!$Offline) { $arguments += '--fetch-upstream' }
+if (!$AllAssets) { $arguments += '--default-only' }
+& $node @arguments
+if ($LASTEXITCODE -ne 0) { throw 'p3553 资源缺失、下载失败或完整性校验未通过。' }
 Write-Output 'KartSim 与网页依赖准备完成。'

@@ -1,33 +1,31 @@
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { assetSource, hashFile, inspectOriginalResources } from '../web-sim/original-resources.mjs';
+import { defaultGameRevision, directoryOf, gameRevision } from '../web-sim/game-version.mjs';
+import { pinnedGameRevision } from '../web-sim/recording-format.mjs';
 import { downloadAssetFiles } from './download-kartsim-assets.mjs';
 
-const mirror = fileURLToPath(new URL('../.runtime/KartSim-main/mirror/', import.meta.url));
 const { p3553: plan } = JSON.parse(await readFile(new URL('./downloads.json', import.meta.url), 'utf8'));
 
 try {
+  const revisionOption = process.argv.find(arg => arg.startsWith('--revision='));
+  const revision = revisionOption ? revisionOption.slice('--revision='.length) : gameRevision;
+  const mirror = join(directoryOf(revision), 'mirror');
   const manifestPath = join(mirror, plan.manifest);
-  if (await hashFile(manifestPath) !== plan.manifestSha256 ||
-      await hashFile(join(mirror, plan.index)) !== plan.indexSha256) {
-    throw new Error('p3553 资源清单或索引 SHA-256 与下载清单不一致。');
-  }
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-  if (manifest.revision !== plan.manifestRevision || manifest.files.length !== plan.files ||
-      manifest.files.reduce((sum, file) => sum + file.size, 0) !== plan.bytes) {
-    throw new Error('p3553 资源清单版本、文件数或总大小与下载清单不一致。');
-  }
-  if (process.argv.includes('--download-list')) {
-    console.log(JSON.stringify(manifest.files.map(file => {
-      const { url, offset, total } = assetSource(file);
-      return { path: 'p3553/' + file.name, url, size: file.size, sha256: file.sha256,
-        ...(offset !== undefined ? { range: `bytes=${offset}-${offset + file.size - 1}`, packSize: total } : {}) };
-    }), null, 2));
-    process.exit(0);
+  if (revision === pinnedGameRevision || revision === defaultGameRevision) {
+    if (await hashFile(manifestPath) !== plan.manifestSha256 ||
+        await hashFile(join(mirror, plan.index)) !== plan.indexSha256) {
+      throw new Error('p3553 资源清单或索引 SHA-256 与下载清单不一致。');
+    }
   }
   const options = { verifyHashes: true, only: process.argv.includes('--default-only') ? plan.defaultFile : undefined };
+  if (process.argv.includes('--download-list')) {
+    console.log(JSON.stringify(manifest.files.map(file => ({ path: 'p3553/' + file.name,
+      url: assetSource(file, revision).url, size: file.size, sha256: file.sha256 })), null, 2));
+    process.exit(0);
+  }
   await mkdir(join(mirror, 'p3553'), { recursive: true });
   const importIndex = process.argv.indexOf('--from-data');
   const source = importIndex === -1 ? undefined : process.argv[importIndex + 1];
@@ -60,7 +58,7 @@ try {
   let downloaded = 0;
   let downloadFailures = [];
   if (process.argv.includes('--fetch-upstream') && inspection.filesToReplace.length) {
-    const files = inspection.filesToReplace.map(file => ({ ...file, source: assetSource(file) }));
+    const files = inspection.filesToReplace.map(file => ({ ...file, source: assetSource(file, revision) }));
     const result = await downloadAssetFiles(join(mirror, 'p3553'), files, count => {
       if (count % 25 === 0) console.error(`已下载并校验 ${count}/${files.length} 个资源`);
     });

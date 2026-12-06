@@ -3,7 +3,6 @@
 import argparse
 from io import BytesIO
 import json
-import os
 from pathlib import Path
 import re
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -12,7 +11,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 from batch_env import BatchSampling
 
 from checkpoint import SHARED_FORMAT, restore_checkpoint
-from environment import DEFAULT_KART, DEFAULT_TRACK, KartSimEnvironment
+from environment import DEFAULT_KART, DEFAULT_TRACK, GAME_REVISION, LEGACY_GAME_REVISION, KartSimEnvironment
 from export_policy import export_policy
 from race_rollout import race_step_budget
 from settings import saved_settings
@@ -72,8 +71,7 @@ def inspect_model(path, policy_output=None):
     config.setdefault("track", DEFAULT_TRACK)
     config.setdefault("kart", DEFAULT_KART)
     config.setdefault("policyMode", "speed")
-    active_revision = os.environ.get("PPKDC_GAME_REVISION", "b506105df7f7891520296afed2d97b8eb62cf06d")
-    if config.get("gameRevision", active_revision) != active_revision:
+    if config.get("gameRevision", LEGACY_GAME_REVISION) != GAME_REVISION:
         raise ValueError("Select the KartSim version used to train this model.")
     settings = config["settings"] = saved_settings(config.get("settings"))
     steps, target, initial = state["steps"], config["targetSteps"], config["startSteps"]

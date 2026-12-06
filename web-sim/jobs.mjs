@@ -705,6 +705,7 @@ export function trainingJobs(root, python, stateDir, runs = join(root, 'runs'),
         writeFileSync(join(runDirectory(name), 'pause.request'), '');
         return { name, accepted: true };
       }
+      if (!currentVersion(job)) throw conflict('请切换至训练任务所用的游戏端版本。');
       if (job.fastestOnly || values.fromBest === true) {
         if (!['paused', 'failed', 'complete', 'cancelled'].includes(current.status) || current.slotOccupied ||
             !hasPublishedPolicy(runDirectory(name))) throw conflict('此任务尚未封存可用模型，或仍在运行。');

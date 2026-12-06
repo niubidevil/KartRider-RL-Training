@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import { rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { releasePackBytes, upstreamAssetBytes } from '../web-sim/original-resources.mjs';
+import { upstreamAssetBytes } from '../web-sim/original-resources.mjs';
 
 async function installFile(directory, file, input) {
   const destination = join(directory, file.name);
@@ -27,45 +27,19 @@ async function installFile(directory, file, input) {
   }
 }
 
-// A fresh setup downloads each pack once. A repair downloads just the affected byte ranges.
 export async function downloadAssetFiles(directory, files, onVerified = () => {}) {
-  const groups = Map.groupBy(files, file => file.source.url);
-  const queue = [];
-  for (const group of groups.values()) {
-    const { offset, total } = group[0].source;
-    if (offset !== undefined && files.length > 1 && group.reduce((sum, file) => sum + file.size, 0) >= total / 2) {
-      queue.push({ group, wholePack: true });
-    } else {
-      for (const file of group) queue.push({ group: [file], wholePack: false });
-    }
-  }
   const failures = [];
   let cursor = 0;
   let downloaded = 0;
-  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
-    while (cursor < queue.length) {
-      const { group, wholePack } = queue[cursor++];
-      const packPath = wholePack ? join(directory, randomUUID() + '.zip.part') : null;
+  await Promise.all(Array.from({ length: Math.min(4, files.length) }, async () => {
+    while (cursor < files.length) {
+      const file = files[cursor++];
       try {
-        if (packPath) {
-          await pipeline(Readable.from(releasePackBytes(group[0].source), { objectMode: false }),
-            createWriteStream(packPath, { flags: 'wx' }));
-        }
-        for (const file of group) {
-          try {
-            const input = packPath && file.size ? createReadStream(packPath, {
-              start: file.source.offset, end: file.source.offset + file.size - 1,
-            }) : Readable.from(upstreamAssetBytes(file, file.source), { objectMode: false });
-            await installFile(directory, file, input);
-            onVerified(++downloaded);
-          } catch (error) {
-            failures.push({ name: file.name, message: error.message });
-          }
-        }
+        const input = Readable.from(upstreamAssetBytes(file, file.source), { objectMode: false });
+        await installFile(directory, file, input);
+        onVerified(++downloaded);
       } catch (error) {
-        for (const file of group) failures.push({ name: file.name, message: error.message });
-      } finally {
-        if (packPath) await rm(packPath, { force: true });
+        failures.push({ name: file.name, message: error.message });
       }
     }
   }));

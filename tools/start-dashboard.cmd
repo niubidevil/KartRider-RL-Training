@@ -11,6 +11,8 @@ if errorlevel 1 (
 if /I "%~1"=="setup" goto setup
 if not exist ".runtime\KartSim-main\client\node_modules\vite\dist\node\index.js" goto setup
 if not exist "web-sim\node_modules\onnxruntime-web\package.json" goto setup
+node --input-type=module -e "import { isGameVersionReady } from './web-sim/game-version.mjs'; process.exitCode = isGameVersionReady() ? 0 : 1;"
+if errorlevel 1 goto setup
 node web-sim/server.mjs
 goto done
 :setup

@@ -3,7 +3,6 @@ import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import downloads from '../tools/downloads.json' with { type: 'json' };
-import releaseIndex from '../tools/p3553-release-index.json' with { type: 'json' };
 
 export async function hashFile(path) {
   const hash = createHash('sha256');
@@ -11,24 +10,10 @@ export async function hashFile(path) {
   return hash.digest('hex');
 }
 
-// Resource identity comes from the selected game's manifest. Different game revisions can share a pack.
-export function assetSource(file, revision = downloads.kartsim.commit, overrides = process.env) {
-  const repository = overrides.PPKDC_ASSET_GITHUB;
-  const ref = overrides.PPKDC_ASSET_GITHUB_REF;
-  const entry = Object.hasOwn(releaseIndex.files, file.name) && releaseIndex.files[file.name];
-  if (!repository && !ref && entry && entry[0] === file.sha256 && entry[1] === file.size) {
-    const [, size, pack, offset] = entry;
-    const total = releaseIndex.packs[pack];
-    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(total) || offset + size > total) {
-      throw new Error('项目资源分包索引无效：' + file.name);
-    }
-    return { url: downloads.p3553.releaseBase + releaseIndex.release + '/' + encodeURIComponent(pack), offset, total };
-  }
-  if (!repository && !ref && revision === downloads.kartsim.commit) {
-    return { url: downloads.p3553.urlBase + encodeURIComponent(file.name), total: file.size };
-  }
-  const ownerRepo = repository || 'kbl13350/KartSim';
-  const version = ref || revision;
+// The selected revision supplies both the LFS bytes and their expected manifest identity.
+export function assetSource(file, revision = downloads.kartsim.defaultCommit, overrides = process.env) {
+  const ownerRepo = overrides.PPKDC_ASSET_GITHUB || downloads.kartsim.repository;
+  const version = overrides.PPKDC_ASSET_GITHUB_REF || revision;
   if (!/^[\w.-]+\/[\w.-]+$/.test(ownerRepo) || !/^[\w-][\w.-]*$/.test(version)) {
     throw new Error('GitHub 资源仓库或版本引用无效。');
   }
@@ -36,33 +21,15 @@ export function assetSource(file, revision = downloads.kartsim.commit, overrides
     '/mirror/p3553/' + encodeURIComponent(file.name), total: file.size };
 }
 
-const releaseHosts = new Set(['release-assets.githubusercontent.com', 'objects.githubusercontent.com',
-  'github-releases.githubusercontent.com']);
-
-async function releaseResponse(address, range, options) {
-  const url = new URL(address);
-  // Give distinct byte ranges different cache keys even for intermediaries that ignore Vary: Range.
-  if (range) url.searchParams.set('range', range.slice(6));
-  const initial = await fetch(url, { ...options, redirect: 'manual' });
-  if (![301, 302, 303, 307, 308].includes(initial.status)) return initial;
-  await initial.body?.cancel();
-  const target = new URL(initial.headers.get('location') ?? '', url);
-  if (target.protocol !== 'https:' || !releaseHosts.has(target.host) || target.username || target.password) {
-    throw new Error('GitHub Release 返回了无效的资源重定向。');
-  }
-  if (range && target.host === 'release-assets.githubusercontent.com') target.searchParams.set('range', range.slice(6));
-  return fetch(target, { ...options, redirect: 'error' });
-}
-
 async function* transfer(source, start, size, ranged) {
   if (!size) return;
   const end = start + size - 1;
   const range = ranged ? `bytes=${start}-${end}` : undefined;
+  const url = new URL(source.url);
+  if (range) url.searchParams.set('range', `${start}-${end}`);
   const options = { headers: range ? { Range: range, 'Accept-Encoding': 'identity' } : { 'Accept-Encoding': 'identity' },
-    signal: AbortSignal.timeout(ranged || source.offset === undefined ? 65_000 : 30 * 60_000) };
-  const response = source.offset === undefined
-    ? await fetch(source.url, { ...options, redirect: 'error' })
-    : await releaseResponse(source.url, range, options);
+    signal: AbortSignal.timeout(65_000), redirect: 'error' };
+  const response = await fetch(url, options);
   if (!response.body || response.status !== (ranged ? 206 : 200) ||
       (ranged && response.headers.get('content-range') !== `bytes ${start}-${end}/${source.total}`)) {
     await response.body?.cancel();
@@ -77,16 +44,11 @@ async function* transfer(source, start, size, ranged) {
   if (length !== size) throw new Error('资源下载不完整。');
 }
 
-export function releasePackBytes(source) {
-  return transfer(source, 0, source.total, false);
-}
-
 export async function* upstreamAssetBytes(file, source = assetSource(file)) {
-  if (typeof source === 'string') source = { url: source + encodeURIComponent(file.name), total: file.size };
   const segment = 8 * 1024 ** 2;
-  const ranged = source.offset !== undefined || file.size > segment;
+  const ranged = file.size > segment;
   for (let consumed = 0; consumed < file.size; consumed += segment) {
-    yield* transfer(source, (source.offset ?? 0) + consumed, Math.min(segment, file.size - consumed), ranged);
+    yield* transfer(source, consumed, Math.min(segment, file.size - consumed), ranged);
   }
 }
 

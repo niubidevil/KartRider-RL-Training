@@ -1,4 +1,4 @@
-﻿param([string]$Python)
+﻿param([string]$Python, [switch]$InterpreterOnly)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -65,5 +65,6 @@ if (!$Python) {
         }
     }
 }
+if ($InterpreterOnly) { Write-Output $Python; return }
 & $Python (Join-Path $PSScriptRoot 'setup_runtime.py') python
 if ($LASTEXITCODE -ne 0) { throw 'Python 训练依赖下载、安装或验证失败。' }

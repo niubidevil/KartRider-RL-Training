@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { keyRecording } from '../web-sim/recording-format.mjs';
+import { keyRecording, pinnedGameRevision } from '../web-sim/recording-format.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.PPKDC_PLAYWRIGHT_ROOT);
 const area = await mkdtemp(resolve('.runtime', 'console-journey-'));
@@ -207,7 +207,7 @@ try {
   assert.ok(await resume.evaluate(b => b === document.activeElement));
   console.log('一局真实训练已封存，当前任务、窄屏历史、断连恢复和迁移预检通过。');
 
-  const missing = { PPKDC_PYTHON: join(area,'missing-python.exe') };
+  const missing = { PPKDC_PYTHON: join(area,'missing-python.exe'), PPKDC_GAME_REVISION: pinnedGameRevision };
   await start('web-sim/server.mjs', port + 1, missing);
   await page.goto(url(port + 1) + '/web/#training-manual');
   await page.locator('#launch-repair').waitFor();

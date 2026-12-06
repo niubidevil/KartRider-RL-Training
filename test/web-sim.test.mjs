@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareTrackRuntime } from '../web-sim/prepare-track-runtime.mjs';
+import { registerGameImports } from '../web-sim/game-version.mjs';
 import { requireTrack } from '../web-sim/race-catalog.mjs';
 import { observationFields } from '../web-sim/observations.mjs';
 import { techniqueFields } from '../web-sim/technique-metrics.mjs';
 
 await prepareTrackRuntime();
+registerGameImports();
 const { controls, createRace, Race, tickMs } = await import('../web-sim/kartsim.mjs');
 const { loadNodeRoad } = await import('../web-sim/load-node.mjs');
 

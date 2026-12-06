@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { pinnedGameRevision as builtin } from './recording-format.mjs';
+import downloads from '../tools/downloads.json' with { type: 'json' };
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const data = join(root, '.runtime');
@@ -12,6 +13,7 @@ const preference = process.env.PPKDC_GAME_VERSION_FILE ?? join(data, 'game-versi
 const builtinRoot = join(data, 'KartSim-main');
 const revisionPattern = /^[a-f0-9]{40}$/;
 const segment = '/.runtime/KartSim-main/client/';
+export const defaultGameRevision = downloads.kartsim.defaultCommit;
 
 export function validRevision(value) {
   return typeof value === 'string' && revisionPattern.test(value);
@@ -24,29 +26,37 @@ export function directoryOf(revision) {
 
 export function requestedRevision() {
   try {
-    const saved = JSON.parse(readFileSync(preference, 'utf8')).revision;
-    return validRevision(saved) ? saved : builtin;
+    const saved = JSON.parse(readFileSync(preference, 'utf8'))?.revision;
+    return validRevision(saved) ? saved : defaultGameRevision;
   } catch (error) {
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return builtin;
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return defaultGameRevision;
     throw error;
   }
 }
 
 function installed(revision) {
   const dir = directoryOf(revision);
-  return ['client/src/generated/vehicle.js', 'client/node_modules/vite/dist/node/index.js',
-    'client/node_modules/tsx/dist/loader.mjs', 'mirror/__p3553/archive-index', 'mirror/__p3553/resources']
+  return ['client/index.html', 'client/src/generated/vehicle.js', 'client/node_modules/vite/dist/node/index.js',
+    'client/node_modules/tsx/dist/loader.mjs', 'client/node_modules/tsx/dist/esm/api/index.mjs',
+    'mirror/__p3553/archive-index', 'mirror/__p3553/resources']
     .every(part => existsSync(join(dir, part)));
 }
 
 function compatible(revision) {
   const dir = directoryOf(revision);
-  return revision === builtin || ['.ppkdc-compatible', 'ppkdc-course-metadata.json'].every(part => existsSync(join(dir, part)));
+  if (revision === builtin) return true;
+  const mark = join(dir, '.ppkdc-compatible');
+  if (!existsSync(mark) || !existsSync(join(dir, 'ppkdc-course-metadata.json'))) return false;
+  return revision !== defaultGameRevision || readFileSync(mark, 'ascii') === downloads.kartsim.defaultSha256;
+}
+
+export function isGameVersionReady(revision = process.env.PPKDC_GAME_REVISION ?? requestedRevision()) {
+  return validRevision(revision) && installed(revision) && compatible(revision);
 }
 
 const requested = requestedRevision();
 export const gameRevision = process.env.PPKDC_GAME_REVISION ?? (
-  installed(requested) && compatible(requested) ? requested : builtin
+  isGameVersionReady(requested) ? requested : builtin
 );
 export const gameRoot = process.env.PPKDC_GAME_PROBE_ROOT ?? directoryOf(gameRevision);
 export const gameMirror = pathToFileURL(join(gameRoot, 'mirror') + '/');
@@ -63,7 +73,7 @@ export function requestedGameVersion(revision) {
 
 export function listGameVersions() {
   const names = existsSync(versions) ? readdirSync(versions) : [];
-  return [builtin, ...names.filter(name => validRevision(name) && name !== builtin)].map(revision => {
+  return [...new Set([defaultGameRevision, builtin, ...names.filter(validRevision)])].map(revision => {
     const ready = installed(revision);
     let version;
     const entry = join(directoryOf(revision), 'client/src/generated/app.js');
